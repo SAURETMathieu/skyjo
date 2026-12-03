@@ -445,13 +445,17 @@ function Lobby({
   }
 
   async function share() {
+    const invitation = `Rejoins ma partie Skyjo : ${view.code}`;
+    // Sur Android, beaucoup d’applis ignorent le champ url et n’envoient
+    // que le texte. Le lien est donc dans le message. Ailleurs, le champ
+    // url garde l’aperçu du lien sans le répéter.
+    const android = /Android/i.test(navigator.userAgent);
+    const payload = android
+      ? { title: "Skyjo", text: `${invitation}\n${link}` }
+      : { title: "Skyjo", text: invitation, url: link };
     if (navigator.share) {
       try {
-        await navigator.share({
-          title: "Skyjo",
-          text: `Rejoins ma partie Skyjo : ${view.code}`,
-          url: link,
-        });
+        await navigator.share(payload);
         return;
       } catch (caught) {
         if (caught instanceof DOMException && caught.name === "AbortError") {
@@ -459,7 +463,7 @@ function Lobby({
         }
       }
     }
-    flash((await copyText(link)) ? "link" : "error");
+    flash((await copyText(`${invitation}\n${link}`)) ? "link" : "error");
   }
 
   async function copyCode() {
