@@ -69,6 +69,7 @@ function view(patch: Partial<GameView>): GameView {
       swap: false,
       discardDrawn: false,
       nextRound: false,
+      rematch: false,
       start: false,
       addBot: false,
     },

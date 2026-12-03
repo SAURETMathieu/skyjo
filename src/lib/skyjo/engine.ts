@@ -209,6 +209,7 @@ export function project(room: Room, youId: string): GameView {
       discardDrawn:
         room.phase.kind === "hold" && yourTurn && room.phase.fromDeck,
       nextRound: room.phase.kind === "between",
+      rematch: room.phase.kind === "over" && youAreHost,
       start:
         room.phase.kind === "lobby" &&
         youAreHost &&
@@ -243,6 +244,8 @@ function mutate(
       }
       beginRound(room, rng);
       return null;
+    case "rematch":
+      return rematch(room, playerId);
     case "flip":
       return flipCard(room, playerId, action.index);
     case "draw":
@@ -366,6 +369,29 @@ function removeBot(room: Room, playerId: string, botId: string) {
   if (!bot?.isBot) return "Ce joueur ne peut pas être retiré.";
   room.players = room.players.filter((player) => player.id !== botId);
   say(room, `${bot.name} quitte la table`);
+  return null;
+}
+
+function rematch(room: Room, playerId: string) {
+  if (room.phase.kind !== "over") return "La partie n'est pas terminée.";
+  if (playerId !== room.hostId) return "Seul l'hôte peut relancer la partie.";
+  for (const player of room.players) {
+    player.total = 0;
+    player.grid = [];
+  }
+  room.round = 0;
+  room.deck = [];
+  room.discard = [];
+  room.current = 0;
+  room.pending = [];
+  room.lastRound = false;
+  room.closerId = null;
+  room.summary = null;
+  room.uncovered = [];
+  room.exchange = null;
+  room.placed = null;
+  room.phase = { kind: "lobby" };
+  say(room, "Nouvelle partie");
   return null;
 }
 

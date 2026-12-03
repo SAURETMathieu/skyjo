@@ -391,6 +391,33 @@ test("la partie s'arrête à 100 et le plus petit score gagne", () => {
   assert.deepEqual(project(ended.state, host).winners, ["b"]);
 });
 
+test("l'hôte relance la même table sans recréer le salon", () => {
+  const state = room({
+    players: [
+      player(host, scoreGrid(1), { total: 120 }),
+      player("b", scoreGrid(2), { total: 40, isBot: true }),
+    ],
+    phase: { kind: "over" },
+    round: 4,
+  });
+  const refused = applyAction(state, "b", { type: "rematch" });
+  assert.equal(refused.ok, false);
+  const again = applyAction(state, host, { type: "rematch" });
+  assert.equal(again.ok, true);
+  assert.equal(again.state.phase.kind, "lobby");
+  assert.equal(again.state.code, state.code);
+  assert.equal(again.state.round, 0);
+  assert.deepEqual(
+    again.state.players.map((entry) => [entry.id, entry.total, entry.isBot]),
+    [
+      [host, 0, false],
+      ["b", 0, true],
+    ]
+  );
+  assert.equal(project(again.state, host).actions.rematch, false);
+  assert.equal(project(again.state, host).actions.start, true);
+});
+
 test("celui qui a fini la manche commence la suivante", () => {
   let state = createRoom({ code: "NEXT", hostId: host, hostName: "Sam" });
   const joined = joinRoom(state, "bot-2", "Léo");

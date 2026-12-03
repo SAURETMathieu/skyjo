@@ -91,7 +91,8 @@ export type Action =
   | { type: "take-discard" }
   | { type: "swap"; index: number }
   | { type: "discard-drawn" }
-  | { type: "next-round" };
+  | { type: "next-round" }
+  | { type: "rematch" };
 
 export type Step = {
   ok: boolean;
@@ -169,6 +170,7 @@ export type GameView = {
     swap: boolean;
     discardDrawn: boolean;
     nextRound: boolean;
+    rematch: boolean;
     start: boolean;
     addBot: boolean;
   };

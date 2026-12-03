@@ -370,6 +370,7 @@ function viewKey(view: GameView) {
     actions.swap ? 1 : 0,
     actions.discardDrawn ? 1 : 0,
     actions.nextRound ? 1 : 0,
+    actions.rematch ? 1 : 0,
     actions.start ? 1 : 0,
     actions.addBot ? 1 : 0,
     view.winners.join(","),

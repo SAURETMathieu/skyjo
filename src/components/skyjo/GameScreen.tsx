@@ -1920,13 +1920,19 @@ function Presence({ player }: { player: ViewPlayer }) {
 function PresenceNote({
   player,
   rejoin = false,
+  compact = false,
 }: {
   player: ViewPlayer;
   rejoin?: boolean;
+  compact?: boolean;
 }) {
   if (player.isBot || (player.connected && !player.left)) return null;
   return (
-    <span className="shrink-0 text-xs font-semibold text-rose-200">
+    <span
+      className={`shrink-0 font-semibold text-rose-200 ${
+        compact ? "text-[9px]" : "text-xs"
+      }`}
+    >
       {player.left ? (rejoin ? "Retour 2 min" : "A quitté") : "Hors ligne"}
     </span>
   );
@@ -2142,6 +2148,7 @@ const Opponent = memo(function Opponent({
         >
           {player.name}
         </span>
+        <PresenceNote player={player} rejoin compact={!duel} />
         <RoundScore
           value={player.visible}
           label={`Score visible ${player.visible}`}
@@ -2156,11 +2163,6 @@ const Opponent = memo(function Opponent({
           {player.total}
         </span>
       </p>
-      {player.left || (!player.isBot && !player.connected) ? (
-        <p className="mt-0.5 truncate text-[9px] leading-3 font-bold text-rose-200">
-          {player.left ? "Retour 2 min" : "Hors ligne"}
-        </p>
-      ) : null}
       <div
         className={`grid grid-cols-4 ${
           duel ? "justify-center gap-x-3 gap-y-2.5" : "mt-1 gap-0.5"
@@ -2520,11 +2522,25 @@ function Summary({
           >
             Manche suivante
           </button>
+        ) : view.youAreHost ? (
+          <button
+            type="button"
+            className={primaryButton}
+            disabled={!view.actions.rematch || busy}
+            onClick={() => onAction({ type: "rematch" })}
+          >
+            Nouvelle partie
+          </button>
         ) : (
-          <button type="button" className={primaryButton} onClick={onQuit}>
+          <p className="text-center text-sm font-bold text-white/60">
+            L’hôte peut relancer la partie
+          </p>
+        )}
+        {view.phase === "over" ? (
+          <button type="button" className={secondaryButton} onClick={onQuit}>
             Retour à l’accueil
           </button>
-        )}
+        ) : null}
       </div>
     </Shell>
   );
