@@ -4,10 +4,12 @@ import {
   cloneElement,
   isValidElement,
   memo,
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useOptimistic,
   useRef,
   useState,
   type ReactElement,
@@ -28,6 +30,14 @@ import {
 } from "lucide-react";
 
 import {
+  applyOptimism,
+  FLIP_HOLD_MS,
+  LAND_MS,
+  remoteVisual,
+  type Optimism,
+  type OptimisticView,
+} from "@/lib/skyjo/motion";
+import {
   opponentMotion,
   type OpponentMotion,
 } from "@/lib/skyjo/opponent-motion";
@@ -45,6 +55,8 @@ import {
 } from "@/components/skyjo/BotLevelPicker";
 import { CardFace } from "@/components/skyjo/CardFace";
 
+const BOT_GAP_MS = 420;
+
 type PlayAction = (
   action: Action
 ) => GameView | null | Promise<GameView | null>;
@@ -56,6 +68,7 @@ export const GameScreen = memo(function GameScreen({
   onRefresh,
   busy = false,
   error,
+  onCalm,
 }: {
   view: GameView;
   onAction: PlayAction;
@@ -63,6 +76,7 @@ export const GameScreen = memo(function GameScreen({
   onRefresh: () => void | Promise<void>;
   busy?: boolean;
   error?: string | null;
+  onCalm?: (calm: boolean) => void;
 }) {
   const { settings, ready, update } = useSkyjoSettings();
   const previousRef = useRef<GameView | null>(null);
@@ -128,6 +142,7 @@ export const GameScreen = memo(function GameScreen({
       onRefresh={onRefresh}
       busy={busy}
       error={error}
+      onCalm={onCalm}
       settings={settings}
       settingsReady={ready}
       onSettings={update}
@@ -575,6 +590,7 @@ function Board({
   onRefresh,
   busy,
   error,
+  onCalm,
   settings,
   settingsReady,
   onSettings,
@@ -585,27 +601,41 @@ function Board({
   onRefresh: () => void | Promise<void>;
   busy: boolean;
   error?: string | null;
+  onCalm?: (calm: boolean) => void;
   settings: SkyjoSettings;
   settingsReady: boolean;
   onSettings: (patch: Partial<SkyjoSettings>) => void;
 }) {
+  const [scene, setScene] = useState(view);
+  const sceneRef = useRef(view);
+  const passthrough = useMemo<OptimisticView>(
+    () => ({ ...view, optimism: null }),
+    [view]
+  );
+  const [optimistic, addOptimism] = useOptimistic(passthrough, applyOptimism);
+  const behind = scene.revision !== view.revision;
+  const table = useMemo(
+    () => (behind ? withPresence(scene, view) : optimistic),
+    [behind, scene, view, optimistic]
+  );
+  const optimism = table.optimism ?? null;
   const you = useMemo(
-    () => view.players.find((player) => player.isYou),
-    [view.players]
+    () => table.players.find((player) => player.isYou),
+    [table.players]
   );
   const others = useMemo(
-    () => view.players.filter((player) => !player.isYou),
-    [view.players]
+    () => table.players.filter((player) => !player.isYou),
+    [table.players]
   );
   const presenceKey = others
     .map((player) => `${player.id}:${player.connected}:${player.left}`)
     .join("|");
 
-  const current = view.players.find((player) => player.current);
-  const spotlight = view.phase !== "opening";
-  const holding = view.hand !== null || view.opponentHolding;
-  const revealedHold = view.hand ?? view.opponentHand;
-  const taken = holding && !view.holdFromDeck;
+  const current = table.players.find((player) => player.current);
+  const spotlight = table.phase !== "opening";
+  const holding = table.hand !== null || table.opponentHolding;
+  const revealedHold = table.hand ?? table.opponentHand;
+  const taken = holding && !table.holdFromDeck;
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const discardRef = useRef<HTMLDivElement>(null);
@@ -615,10 +645,13 @@ function Board({
   const stopListeners = useRef<(() => void) | null>(null);
   const flightSeq = useRef(0);
   const sending = useRef(false);
-  const viewRef = useRef(view);
+  const viewRef = useRef(table);
   const onActionRef = useRef(onAction);
   const busyRef = useRef(busy);
-  viewRef.current = view;
+  const beginRef = useRef<
+    (action: Action, optimism: Optimism | null) => Promise<GameView | null>
+  >(async () => null);
+  viewRef.current = table;
   onActionRef.current = onAction;
   busyRef.current = busy;
   const placeRef = useRef<(index: number, element: HTMLElement) => void>(
@@ -631,11 +664,13 @@ function Board({
     }
     if (busyRef.current || sending.current) return;
     sending.current = true;
-    setPendingFlip(index);
-    const result = onActionRef.current({ type: "flip", index });
-    void Promise.resolve(result).finally(() => {
+    holdMotionRef.current(FLIP_HOLD_MS);
+    const result = beginRef.current(
+      { type: "flip", index },
+      { kind: "flip", index }
+    );
+    void result.finally(() => {
       sending.current = false;
-      setPendingFlip((current) => (current === index ? null : current));
     });
   }, []);
   const [rows, setRows] = useState(1);
@@ -645,8 +680,7 @@ function Board({
   const [hideHold, setHideHold] = useState(false);
   const [drag, setDrag] = useState<CardDrag | null>(null);
   const [locking, setLocking] = useState<null | "deck" | "discard">(null);
-  const [pendingDraw, setPendingDraw] = useState(false);
-  const [pendingFlip, setPendingFlip] = useState<number | null>(null);
+  const [veil, setVeil] = useState<null | "deck" | "discard">(null);
   const [frozenDiscard, setFrozenDiscard] = useState<{
     top: number | null;
   } | null>(null);
@@ -654,24 +688,33 @@ function Board({
     playerId: string;
     cells: (ViewCell | undefined)[];
   } | null>(null);
-  const seenView = useRef<GameView | null>(null);
-  const playedView = useRef<number | null>(null);
-  const heldBox = useRef<Box | null>(null);
-  const oppToken = useRef(0);
-  const oppTimers = useRef<number[]>([]);
-  const discardTop = frozenDiscard ? frozenDiscard.top : view.discardTop;
-  const awaitingDraw = pendingDraw && view.hand === null;
-  const drawn = (holding && view.holdFromDeck) || awaitingDraw;
-  const deckCount = awaitingDraw
-    ? Math.max(0, view.deckCount - 1)
-    : view.deckCount;
-  const closer = view.players.find((player) => player.id === view.closerId);
-  const finale = useTurnCallout(view.lastRound);
+  const seenRevision = useRef(view.revision);
+  const queueRef = useRef<GameView[]>([]);
+  const playingRef = useRef(false);
+  const flightsRef = useRef<Flight[]>([]);
+  const motionUntil = useRef(0);
+  const resumeTimer = useRef(0);
+  const holdMotionRef = useRef<(ms: number) => void>(() => {});
+  const [presenting, setPresenting] = useState(false);
+  const [motionLocked, setMotionLocked] = useState(false);
+  const [queued, setQueued] = useState(0);
+  const remoteTimers = useRef<number[]>([]);
+  const presentRemoteRef = useRef<
+    (motion: OpponentMotion, done: () => void) => void
+  >(() => {});
+  const drainRef = useRef<() => void>(() => {});
+  const adoptRef = useRef<(next: GameView, remote: boolean) => void>(() => {});
+  const discardTop = frozenDiscard ? frozenDiscard.top : table.discardTop;
+  const awaitingDraw = optimism?.kind === "draw" && table.hand === null;
+  const drawn = (holding && table.holdFromDeck) || awaitingDraw;
+  const deckCount = table.deckCount;
+  const closer = table.players.find((player) => player.id === table.closerId);
+  const finale = useTurnCallout(table.lastRound);
   const turn = useTurnCallout(
     settingsReady &&
       settings.turnCallout &&
-      view.yourTurn &&
-      view.phase === "choose",
+      table.yourTurn &&
+      table.phase === "choose",
     900
   );
   const closingLine = closer?.isYou
@@ -682,7 +725,7 @@ function Board({
         tone: "finale" as const,
         title: "Dernier tour",
         detail:
-          view.yourTurn && settings.turnCallout
+          table.yourTurn && settings.turnCallout
             ? `${closingLine}. À toi de jouer.`
             : closingLine,
       }
@@ -796,167 +839,177 @@ function Board({
     };
   }, [duel]);
 
-  useLayoutEffect(() => {
-    const held = document.querySelector("[data-skyjo-held]");
-    if (!(held instanceof HTMLElement)) return;
-    const rect = held.getBoundingClientRect();
-    if (rect.width > 2) heldBox.current = rect;
-  });
-
-  useLayoutEffect(() => {
-    const next = viewRef.current;
-    if (playedView.current === next.revision) return;
-    const prev = seenView.current;
-    seenView.current = next;
-    playedView.current = next.revision;
-    if (!prev || prev.revision === next.revision) return;
-    const motion = opponentMotion(prev, next);
-    if (
-      !motion ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ) {
-      return;
-    }
-
-    for (const id of oppTimers.current) window.clearTimeout(id);
-    oppTimers.current = [];
-    const token = oppToken.current + 1;
-    oppToken.current = token;
-    const live = () => oppToken.current === token;
-    const later = (delay: number, run: () => void) => {
-      const id = window.setTimeout(() => {
-        if (live()) run();
-      }, delay);
-      oppTimers.current.push(id);
-    };
-    const fly = (value: number | null, faceUp: boolean, from: Box, to: Box) => {
+  presentRemoteRef.current = (motion, done) => {
+    const fly = (
+      value: number | null,
+      faceUp: boolean,
+      from: Box,
+      to: Box,
+      reveal = false
+    ) => {
       const id = flightSeq.current + 1;
       flightSeq.current = id;
-      setFlights((list) => [...list, { id, value, faceUp, from, to }]);
-      window.setTimeout(() => {
-        setFlights((list) => list.filter((item) => item.id !== id));
-      }, 480);
+      setFlights((list) => [...list, { id, value, faceUp, from, to, reveal }]);
+      remoteTimers.current.push(
+        window.setTimeout(
+          () => {
+            setFlights((list) => list.filter((item) => item.id !== id));
+          },
+          reveal ? FLIP_HOLD_MS + LAND_MS : LAND_MS
+        )
+      );
     };
-    const releaseDiscard = () => {
-      if (live()) setFrozenDiscard(null);
+    const later = (delay: number, run: () => void) => {
+      remoteTimers.current.push(window.setTimeout(run, delay));
     };
+    playRemoteMotion(motion, done, {
+      fly,
+      reveal: (value, from, to) => fly(value, false, from, to, true),
+      later,
+      mask: (playerId, cells) => setOppMask({ playerId, cells }),
+      clearMask: () => setOppMask(null),
+      veil: setVeil,
+      hideHold: setHideHold,
+    });
+  };
 
-    if (motion.kind === "draw") {
-      const from = cardRect('[data-skyjo-pile="deck"] button');
-      const to = heldBox.current;
-      if (!from || !to) return;
-      setHideHold(true);
-      fly(null, false, from, to);
-      later(480, () => setHideHold(false));
+  flightsRef.current = flights;
+  const calm =
+    flights.length === 0 && !presenting && !motionLocked && queued === 0;
+  useEffect(() => {
+    onCalm?.(calm);
+  }, [calm, onCalm]);
+
+  function holdMotion(ms: number) {
+    motionUntil.current = Math.max(motionUntil.current, performance.now() + ms);
+    setMotionLocked(true);
+    window.clearTimeout(resumeTimer.current);
+    resumeTimer.current = window.setTimeout(() => {
+      resumeTimer.current = 0;
+      if (performance.now() >= motionUntil.current) setMotionLocked(false);
+      drainRef.current();
+    }, Math.max(16, motionUntil.current - performance.now()));
+  }
+  holdMotionRef.current = holdMotion;
+
+  function visualsBusy() {
+    return (
+      playingRef.current ||
+      flightsRef.current.length > 0 ||
+      performance.now() < motionUntil.current
+    );
+  }
+
+  function resumeDrain() {
+    if (resumeTimer.current) return;
+    const wait = Math.max(32, motionUntil.current - performance.now());
+    resumeTimer.current = window.setTimeout(() => {
+      resumeTimer.current = 0;
+      drainRef.current();
+    }, wait);
+  }
+
+  function releaseRemote() {
+    playingRef.current = false;
+    setPresenting(false);
+    remoteTimers.current.push(
+      window.setTimeout(() => drainRef.current(), BOT_GAP_MS)
+    );
+  }
+
+  function adopt(next: GameView, remote: boolean) {
+    sceneRef.current = next;
+    setScene(next);
+    if (!remote) return;
+    setOppMask(null);
+    setHideHold(false);
+    setVeil(null);
+  }
+
+  function drain() {
+    if (playingRef.current) return;
+    const next = queueRef.current[0];
+    if (!next) {
+      setQueued(0);
       return;
     }
-
-    if (motion.kind === "take" || motion.kind === "discard") {
-      const from =
-        motion.kind === "take"
-          ? cardRect('[data-skyjo-pile="discard"] button')
-          : heldBox.current;
-      const to =
-        motion.kind === "take"
-          ? heldBox.current
-          : cardRect('[data-skyjo-pile="discard"] button');
-      if (motion.kind === "discard") setFrozenDiscard({ top: motion.pile });
-      if (motion.kind === "take") setHideHold(true);
-      if (from && to) fly(motion.value, true, from, to);
-      later(480, () => {
-        setHideHold(false);
-        releaseDiscard();
-      });
+    const prev = sceneRef.current;
+    const ownMove = !opponentMotion(prev, next) && !remoteVisual(prev, next);
+    if (!ownMove && visualsBusy()) {
+      resumeDrain();
       return;
     }
-
-    playOpponentSwap(motion, live, later, fly, releaseDiscard);
-
-    function playOpponentSwap(
-      move: Extract<OpponentMotion, { kind: "swap" }>,
-      still: () => boolean,
-      after: (delay: number, run: () => void) => void,
-      launch: (
-        value: number | null,
-        faceUp: boolean,
-        from: Box,
-        to: Box
-      ) => void,
-      unfreeze: () => void
+    queueRef.current.shift();
+    setQueued(queueRef.current.length);
+    if (next.revision <= prev.revision) {
+      drain();
+      return;
+    }
+    if (
+      next.round !== prev.round ||
+      next.phase === "between" ||
+      next.phase === "over" ||
+      next.phase === "lobby" ||
+      prev.phase === "lobby" ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
     ) {
-      const target = cardRect(oppCellSelector(move.playerId, move.index));
-      const deck = cardRect('[data-skyjo-pile="deck"] button');
-      const discard = cardRect('[data-skyjo-pile="discard"] button');
-      const origin = move.held
-        ? (heldBox.current ?? (move.fromDeck ? deck : discard))
-        : move.fromDiscard
-          ? discard
-          : deck;
-      if (!target || !origin) return;
-      const cells: (ViewCell | undefined)[] = [];
-      cells[move.index] = move.before;
-      for (const card of move.cleared) {
-        if (card.index === move.index) continue;
-        cells[card.index] = {
-          empty: false,
-          faceUp: true,
-          value: card.value,
-        };
-      }
-      setOppMask({ playerId: move.playerId, cells });
-      setFrozenDiscard({ top: move.pile });
-      launch(move.incoming, true, origin, target);
-      after(440, () => {
-        const depart = () => {
-          if (!still()) return;
-          const source =
-            cardRect(oppCellSelector(move.playerId, move.index)) ?? target;
-          const pile = cardRect('[data-skyjo-pile="discard"] button');
-          if (pile) launch(move.outgoing, true, source, pile);
-          if (move.cleared.length === 0) {
-            setOppMask(null);
-            after(480, unfreeze);
-            return;
-          }
-          const placed = cells.slice();
-          placed[move.index] = {
-            empty: false,
-            faceUp: true,
-            value: move.incoming,
-          };
-          setOppMask({ playerId: move.playerId, cells: placed });
-          after(420, () => {
-            if (!still()) return;
-            const destination = cardRect('[data-skyjo-pile="discard"] button');
-            if (destination) {
-              for (const card of move.cleared) {
-                const box =
-                  cardRect(oppCellSelector(move.playerId, card.index)) ??
-                  source;
-                launch(card.value, true, box, destination);
-              }
-            }
-            setOppMask(null);
-            after(480, unfreeze);
-          });
-        };
-        if (!move.hidden) {
-          depart();
-          return;
-        }
-        const revealed = cells.slice();
-        revealed[move.index] = {
-          empty: false,
-          faceUp: true,
-          value: move.outgoing,
-        };
-        setOppMask({ playerId: move.playerId, cells: revealed });
-        after(360, depart);
-      });
+      adopt(next, false);
+      drain();
+      return;
     }
-  }, [view.revision]);
+    const motion = opponentMotion(prev, next);
+    if (motion) {
+      playingRef.current = true;
+      setPresenting(true);
+      presentRemoteRef.current(motion, () => {
+        adopt(next, true);
+        releaseRemote();
+      });
+      return;
+    }
+    adopt(next, false);
+    if (!remoteVisual(prev, next)) {
+      drain();
+      return;
+    }
+    playingRef.current = true;
+    setPresenting(true);
+    remoteTimers.current.push(
+      window.setTimeout(() => releaseRemote(), FLIP_HOLD_MS)
+    );
+  }
+  drainRef.current = drain;
+  adoptRef.current = adopt;
 
-  useEffect(() => () => stopListeners.current?.(), []);
+  useLayoutEffect(() => {
+    if (view.revision < seenRevision.current) return;
+    if (view.revision === seenRevision.current) {
+      if (sceneRef.current.revision === view.revision && !playingRef.current) {
+        adoptRef.current(view, false);
+      }
+      return;
+    }
+    seenRevision.current = view.revision;
+    queueRef.current.push(view);
+    if (queueRef.current.length > 8) {
+      queueRef.current.splice(0, queueRef.current.length - 8);
+    }
+    setQueued(queueRef.current.length);
+    drainRef.current();
+  }, [view]);
+
+  useEffect(() => {
+    if (flights.length === 0) drainRef.current();
+  }, [flights.length]);
+
+  useEffect(
+    () => () => {
+      stopListeners.current?.();
+      window.clearTimeout(resumeTimer.current);
+      for (const id of remoteTimers.current) window.clearTimeout(id);
+    },
+    []
+  );
 
   function resolveAction(
     result: GameView | null | Promise<GameView | null>
@@ -969,8 +1022,11 @@ function Board({
     const value = viewRef.current.hand;
     const source = document.querySelector("[data-skyjo-held]");
     sending.current = true;
-    const result = onActionRef.current({ type: "swap", index });
-    void Promise.resolve(result).finally(() => {
+    const result = begin(
+      { type: "swap", index },
+      value === null ? null : { kind: "swap", index, value }
+    );
+    void result.finally(() => {
       sending.current = false;
     });
     if (value === null || !(source instanceof HTMLElement)) return;
@@ -998,6 +1054,7 @@ function Board({
       "(prefers-reduced-motion: reduce)"
     ).matches;
     if (reduce) return (_ok: boolean) => {};
+    holdMotion(LAND_MS);
     const id = flightSeq.current + 1;
     flightSeq.current = id;
     const previous =
@@ -1022,7 +1079,7 @@ function Board({
       if (cancelled) return;
       setFlights((list) => list.filter((item) => item.id !== id));
       setHideHold(false);
-    }, 480);
+    }, LAND_MS);
     return (ok: boolean) => {
       const clearCover = () => {
         if (freezeDiscard) setFrozenDiscard(null);
@@ -1040,7 +1097,7 @@ function Board({
       }
       if (holdCover) return;
       const elapsed = performance.now() - started;
-      window.setTimeout(clearCover, Math.max(0, 430 - elapsed));
+      window.setTimeout(clearCover, Math.max(0, LAND_MS - elapsed));
     };
   }
 
@@ -1071,21 +1128,11 @@ function Board({
       }, 80);
     };
     const depart = (value: number) => {
-      const source = cellBox(index) ?? to;
+      const source = raisedCard(cellBox(index) ?? to);
       const pile = discardRef.current?.querySelector(
         "[role='button'], [role='img']"
       );
-      const landed = performance.now() - started >= 460;
-      if (landed) {
-        showPlaced();
-      } else {
-        setCovered({ index, faceUp: false, value: null, empty: true });
-        setSettled(index);
-        window.setTimeout(
-          showPlaced,
-          Math.max(0, started + 480 - performance.now())
-        );
-      }
+      showPlaced();
       if (pile instanceof HTMLElement) {
         const finishOut = launchCard(
           null,
@@ -1095,7 +1142,7 @@ function Board({
         );
         finishOut(true);
       }
-      window.setTimeout(() => setFrozenDiscard(null), 430);
+      window.setTimeout(() => setFrozenDiscard(null), LAND_MS);
     };
     void Promise.resolve(result).then(
       (next) => {
@@ -1117,24 +1164,47 @@ function Board({
           return;
         }
         const hidden = shown == null && (exchange?.hidden ?? true);
+        const waitLand = Math.max(0, started + LAND_MS - performance.now());
+        holdMotion(
+          hidden ? waitLand + FLIP_HOLD_MS + LAND_MS : waitLand + LAND_MS
+        );
         if (!hidden) {
-          depart(outgoing);
+          window.setTimeout(() => depart(outgoing), waitLand);
           return;
         }
-        setSettled(null);
-        setCovered({
-          index,
-          faceUp: true,
-          value: outgoing,
-          empty: false,
-        });
-        window.setTimeout(() => depart(outgoing), 360);
+        window.setTimeout(() => {
+          showPlaced();
+          const source = raisedCard(cellBox(index) ?? to);
+          const pile = discardRef.current?.querySelector(
+            "[role='button'], [role='img']"
+          );
+          if (pile instanceof HTMLElement) {
+            revealFlight(outgoing, source, pile.getBoundingClientRect());
+          }
+          window.setTimeout(
+            () => setFrozenDiscard(null),
+            FLIP_HOLD_MS + LAND_MS
+          );
+        }, waitLand);
       },
       () => {
         finishIn(false);
         setFrozenDiscard(null);
       }
     );
+  }
+
+  function revealFlight(value: number, from: Box, to: Box) {
+    holdMotion(FLIP_HOLD_MS + LAND_MS);
+    const id = flightSeq.current + 1;
+    flightSeq.current = id;
+    setFlights((list) => [
+      ...list,
+      { id, value, faceUp: false, from, to, reveal: true },
+    ]);
+    window.setTimeout(() => {
+      setFlights((list) => list.filter((item) => item.id !== id));
+    }, FLIP_HOLD_MS + LAND_MS);
   }
 
   function discardFlight(value: number, from: Box) {
@@ -1224,17 +1294,36 @@ function Board({
     setDrag(null);
   }
 
+  function begin(action: Action, optimism: Optimism | null) {
+    let resolve: (value: GameView | null) => void = () => {};
+    const done = new Promise<GameView | null>((settle) => {
+      resolve = settle;
+    });
+    startTransition(async () => {
+      if (optimism) addOptimism(optimism);
+      try {
+        resolve((await Promise.resolve(onActionRef.current(action))) ?? null);
+      } catch (error) {
+        resolve(null);
+        throw error;
+      }
+    });
+    return done;
+  }
+  beginRef.current = begin;
+
   function pickDeck() {
     if (pickTask.current) return pickTask.current;
-    const task = resolveAction(onActionRef.current({ type: "draw" })).then(
-      (next) => {
-        const origin = dragRef.current;
-        if (origin?.source === "deck" && next?.hand != null) {
-          rememberDrag({ ...origin, value: next.hand, faceUp: true });
-        }
-        return next;
+    const task = begin(
+      { type: "draw" },
+      { kind: "draw", deckCount: viewRef.current.deckCount }
+    ).then((next) => {
+      const origin = dragRef.current;
+      if (origin?.source === "deck" && next?.hand != null) {
+        rememberDrag({ ...origin, value: next.hand, faceUp: true });
       }
-    );
+      return next;
+    });
     pickTask.current = task;
     return task;
   }
@@ -1386,8 +1475,9 @@ function Board({
       }
       const finish = discardFlight(drawn.hand, from);
       clearDrag();
-      const next = await resolveAction(
-        onActionRef.current({ type: "discard-drawn" })
+      const next = await begin(
+        { type: "discard-drawn" },
+        { kind: "discard", value: drawn.hand }
       );
       finish?.(next != null);
       if (!finish && next == null) setHideHold(false);
@@ -1407,17 +1497,20 @@ function Board({
         clearDrag();
         return;
       }
+      const value = origin.value;
       setLocking("discard");
       clearDrag();
-      const swapped = resolveAction(
-        onActionRef.current({ type: "take-discard" })
+      const swapped = begin(
+        { type: "take-discard" },
+        { kind: "take", value }
       ).then((taken) => {
         if (taken?.hand == null) return null;
-        return resolveAction(
-          onActionRef.current({ type: "swap", index: overCell })
+        return begin(
+          { type: "swap", index: overCell },
+          { kind: "swap", index: overCell, value }
         );
       });
-      replaceCard(overCell, origin.value, from, target, swapped, null);
+      replaceCard(overCell, value, from, target, swapped, null);
       try {
         await swapped;
       } finally {
@@ -1432,8 +1525,9 @@ function Board({
         return;
       }
       clearDrag();
-      const swapped = resolveAction(
-        onActionRef.current({ type: "swap", index: overCell })
+      const swapped = begin(
+        { type: "swap", index: overCell },
+        { kind: "swap", index: overCell, value: drawn.hand }
       );
       replaceCard(
         overCell,
@@ -1451,8 +1545,9 @@ function Board({
       return;
     }
     clearDrag();
-    const swapped = resolveAction(
-      onActionRef.current({ type: "swap", index: overCell })
+    const swapped = begin(
+      { type: "swap", index: overCell },
+      { kind: "swap", index: overCell, value: origin.value }
     );
     replaceCard(
       overCell,
@@ -1487,12 +1582,12 @@ function Board({
 
   return (
     <Shell
-      code={view.code}
+      code={table.code}
       onQuit={onQuit}
       onRefresh={onRefresh}
       felt
-      yours={view.yourTurn}
-      status={view.yourTurn ? "À toi" : `Tour de ${current?.name ?? "…"}`}
+      yours={table.yourTurn}
+      status={table.yourTurn ? "À toi" : `Tour de ${current?.name ?? "…"}`}
       callout={callout}
       settings={settings}
       onSettings={onSettings}
@@ -1531,10 +1626,10 @@ function Board({
                 error ? "text-rose-200" : "text-white"
               }`}
             >
-              {error ?? view.hint}
+              {error ?? table.hint}
             </p>
             <p className="mt-1 h-4 truncate text-[11px] text-white/50">
-              {view.lastEvent}
+              {table.lastEvent}
             </p>
           </section>
           <section className="flex shrink-0 items-end gap-1.5 rounded-2xl bg-[#02150f]/80 px-2 pt-3 pb-1.5 shadow-[inset_0_0_0_1px_rgba(252,211,77,0.5)]">
@@ -1559,7 +1654,8 @@ function Board({
               hideLift={hideHold}
               sourceHidden={
                 (drag?.moved === true && drag.source === "deck") ||
-                locking === "deck"
+                locking === "deck" ||
+                veil === "deck"
               }
               heldHidden={
                 drag?.moved === true &&
@@ -1567,37 +1663,32 @@ function Board({
               }
               heldLabel="Glisser la carte piochée sur ton jeu ou vers la défausse"
               heldDrag={
-                view.hand !== null &&
-                view.holdFromDeck &&
-                (view.actions.swap || view.actions.discardDrawn)
+                table.hand !== null &&
+                table.holdFromDeck &&
+                (table.actions.swap || table.actions.discardDrawn)
                   ? {
                       onPointerDown: (event) => startDrag("drawn", event),
                     }
                   : undefined
               }
               onPointerDown={
-                view.actions.draw && view.hand === null
+                table.actions.draw && table.hand === null
                   ? (event) => startDrag("deck", event)
                   : undefined
               }
-              enabled={view.actions.draw}
+              enabled={table.actions.draw}
               onClick={() =>
                 guarded(() => {
-                  if (
-                    viewRef.current.actions.draw &&
-                    viewRef.current.hand === null
-                  ) {
-                    setPendingDraw(true);
-                  }
-                  const result = onAction({ type: "draw" });
-                  void Promise.resolve(result).finally(() =>
-                    setPendingDraw(false)
+                  const current = viewRef.current;
+                  if (!current.actions.draw || current.hand !== null) return;
+                  return begin(
+                    { type: "draw" },
+                    { kind: "draw", deckCount: current.deckCount }
                   );
-                  return result;
                 })
               }
               label={
-                view.actions.draw
+                table.actions.draw
                   ? `Piocher, ${deckCount} cartes`
                   : `Pioche, ${deckCount} cartes`
               }
@@ -1614,7 +1705,7 @@ function Board({
                   type="button"
                   data-skyjo-discard-drop
                   aria-label="Défausser la carte piochée"
-                  disabled={!view.actions.discardDrawn}
+                  disabled={!table.actions.discardDrawn}
                   onClick={() =>
                     guarded(() => {
                       const value = viewRef.current.hand;
@@ -1624,9 +1715,12 @@ function Board({
                         value !== null && source instanceof HTMLElement
                           ? discardFlight(value, source.getBoundingClientRect())
                           : null;
-                      const result = onAction({ type: "discard-drawn" });
+                      const result = begin(
+                        { type: "discard-drawn" },
+                        value === null ? null : { kind: "discard", value }
+                      );
                       if (finish) {
-                        void Promise.resolve(result).then(
+                        void result.then(
                           (next) => finish(next != null),
                           () => finish(false)
                         );
@@ -1635,7 +1729,7 @@ function Board({
                     })
                   }
                   className={`grid size-8 place-items-center rounded-full bg-amber-300 text-[#1a1405] shadow-md ${
-                    view.actions.discardDrawn
+                    table.actions.discardDrawn
                       ? "skyjo-arrow"
                       : "pointer-events-none invisible"
                   }`}
@@ -1672,26 +1766,37 @@ function Board({
               hideLift={hideHold}
               sourceHidden={
                 (drag?.moved === true && drag.source === "discard") ||
-                locking === "discard"
+                locking === "discard" ||
+                veil === "discard" ||
+                optimism?.kind === "take"
               }
               heldHidden={drag?.moved === true && drag.source === "taken"}
               heldLabel="Glisser la carte prise sur ton jeu"
               heldDrag={
-                view.hand !== null && !view.holdFromDeck && view.actions.swap
+                table.hand !== null && !table.holdFromDeck && table.actions.swap
                   ? {
                       onPointerDown: (event) => startDrag("taken", event),
                     }
                   : undefined
               }
               onPointerDown={
-                view.actions.takeDiscard
+                table.actions.takeDiscard
                   ? (event) => startDrag("discard", event)
                   : undefined
               }
-              enabled={view.actions.takeDiscard}
-              onClick={() => guarded(() => onAction({ type: "take-discard" }))}
+              enabled={table.actions.takeDiscard}
+              onClick={() =>
+                guarded(() => {
+                  const current = viewRef.current;
+                  if (current.discardTop === null) return;
+                  return begin(
+                    { type: "take-discard" },
+                    { kind: "take", value: current.discardTop }
+                  );
+                })
+              }
               label={
-                view.actions.takeDiscard
+                table.actions.takeDiscard
                   ? `Prendre la défausse ${discardTop}`
                   : discardTop === null
                     ? "Défausse vide"
@@ -1720,7 +1825,7 @@ function Board({
         {you ? (
           <section
             className={`mt-3 rounded-[1.6rem] px-2.5 pt-2.5 pb-3 ${
-              view.yourTurn
+              table.yourTurn
                 ? "bg-black/30 shadow-[inset_0_0_0_1.5px_rgba(252,211,77,0.75)]"
                 : "bg-black/20"
             }`}
@@ -1765,9 +1870,9 @@ function Board({
               {you.grid.map((cell, index) => {
                 const shown = covered?.index === index ? covered : cell;
                 const canSwap =
-                  view.actions.swap && !cell.empty && covered === null;
+                  table.actions.swap && !cell.empty && covered === null;
                 const canFlip =
-                  view.actions.flip && !cell.empty && !cell.faceUp;
+                  table.actions.flip && !cell.empty && !cell.faceUp;
                 return (
                   <PlayCard
                     key={`${you.id}-${index}`}
@@ -1776,7 +1881,11 @@ function Board({
                     interactive={canSwap || canFlip}
                     highlight={drag?.moved === true && drag.overCell === index}
                     settle={settled === index}
-                    turning={pendingFlip === index && !shown.faceUp}
+                    turning={
+                      optimism?.kind === "flip" &&
+                      optimism.index === index &&
+                      !shown.faceUp
+                    }
                     onPlay={playAt}
                   />
                 );
@@ -1845,7 +1954,167 @@ type Flight = {
   faceUp: boolean;
   from: Box;
   to: Box;
+  reveal?: boolean;
 };
+
+function withPresence(scene: GameView, live: GameView): OptimisticView {
+  return {
+    ...scene,
+    optimism: null,
+    players: scene.players.map((player) => {
+      const fresh = live.players.find((item) => item.id === player.id);
+      if (!fresh) return player;
+      return { ...player, connected: fresh.connected, left: fresh.left };
+    }),
+  };
+}
+
+function holdBox(pile: "deck" | "discard"): Box | null {
+  const held = document.querySelector(
+    `[data-skyjo-pile="${pile}"] [data-skyjo-held]`
+  );
+  if (held instanceof HTMLElement) {
+    const rect = held.getBoundingClientRect();
+    if (rect.width > 2) return rect;
+  }
+  const card = cardRect(`[data-skyjo-pile="${pile}"] button`);
+  if (!card) return null;
+  if (pile === "deck") return { ...card, top: card.top - card.height * 0.7 };
+  return { ...card, left: card.left - 2, top: card.top - 8 };
+}
+
+function playRemoteMotion(
+  motion: OpponentMotion,
+  done: () => void,
+  api: {
+    fly: (value: number | null, faceUp: boolean, from: Box, to: Box) => void;
+    reveal: (value: number, from: Box, to: Box) => void;
+    later: (delay: number, run: () => void) => void;
+    mask: (playerId: string, cells: (ViewCell | undefined)[]) => void;
+    clearMask: () => void;
+    veil: (pile: "deck" | "discard" | null) => void;
+    hideHold: (hidden: boolean) => void;
+  }
+) {
+  if (motion.kind === "draw") {
+    const from = cardRect('[data-skyjo-pile="deck"] button');
+    const to = holdBox("deck");
+    if (!from || !to) {
+      done();
+      return;
+    }
+    api.fly(null, false, from, to);
+    api.later(LAND_MS, done);
+    return;
+  }
+  if (motion.kind === "take") {
+    const from = cardRect('[data-skyjo-pile="discard"] button');
+    const to = holdBox("discard");
+    api.veil("discard");
+    if (from && to) api.fly(motion.value, true, from, to);
+    api.later(LAND_MS, done);
+    return;
+  }
+  if (motion.kind === "discard") {
+    const from = holdBox("deck");
+    const to = cardRect('[data-skyjo-pile="discard"] button');
+    api.hideHold(true);
+    if (from && to) api.fly(motion.value, true, from, to);
+    api.later(LAND_MS, done);
+    return;
+  }
+  const target = cardRect(oppCellSelector(motion.playerId, motion.index));
+  const deck = cardRect('[data-skyjo-pile="deck"] button');
+  const discard = cardRect('[data-skyjo-pile="discard"] button');
+  const origin = motion.held
+    ? holdBox(motion.fromDeck ? "deck" : "discard")
+    : motion.fromDiscard
+      ? discard
+      : deck;
+  if (!target || !origin) {
+    done();
+    return;
+  }
+  const cells: (ViewCell | undefined)[] = [];
+  cells[motion.index] = motion.before;
+  for (const card of motion.cleared) {
+    if (card.index === motion.index) continue;
+    cells[card.index] = { empty: false, faceUp: true, value: card.value };
+  }
+  api.mask(motion.playerId, cells);
+  if (motion.held) api.hideHold(true);
+  if (!motion.held && motion.fromDiscard) api.veil("discard");
+  api.fly(motion.incoming, true, origin, target);
+  api.later(LAND_MS, () => {
+    const depart = () => {
+      const source = raisedCard(
+        cardRect(oppCellSelector(motion.playerId, motion.index)) ?? target
+      );
+      const pile = cardRect('[data-skyjo-pile="discard"] button');
+      if (pile) api.fly(motion.outgoing, true, source, pile);
+      if (motion.cleared.length === 0) {
+        api.clearMask();
+        api.later(LAND_MS, done);
+        return;
+      }
+      const placed = cells.slice();
+      placed[motion.index] = {
+        empty: false,
+        faceUp: true,
+        value: motion.incoming,
+      };
+      api.mask(motion.playerId, placed);
+      api.later(LAND_MS, () => {
+        const destination = cardRect('[data-skyjo-pile="discard"] button');
+        if (destination) {
+          for (const card of motion.cleared) {
+            const box =
+              cardRect(oppCellSelector(motion.playerId, card.index)) ?? source;
+            api.fly(card.value, true, box, destination);
+          }
+        }
+        api.clearMask();
+        api.later(LAND_MS, done);
+      });
+    };
+    if (!motion.hidden) {
+      depart();
+      return;
+    }
+    const placedNow = cells.slice();
+    placedNow[motion.index] = {
+      empty: false,
+      faceUp: true,
+      value: motion.incoming,
+    };
+    api.mask(motion.playerId, placedNow);
+    const lifted = raisedCard(
+      cardRect(oppCellSelector(motion.playerId, motion.index)) ?? target
+    );
+    const discardPile = cardRect('[data-skyjo-pile="discard"] button');
+    if (discardPile) api.reveal(motion.outgoing, lifted, discardPile);
+    api.later(FLIP_HOLD_MS + LAND_MS, () => {
+      if (motion.cleared.length === 0) {
+        done();
+        return;
+      }
+      const destination = cardRect('[data-skyjo-pile="discard"] button');
+      if (destination) {
+        for (const card of motion.cleared) {
+          const box =
+            cardRect(oppCellSelector(motion.playerId, card.index)) ?? target;
+          api.fly(card.value, true, box, destination);
+        }
+      }
+      const emptied = placedNow.slice();
+      for (const card of motion.cleared) {
+        emptied[card.index] = { empty: true, faceUp: false, value: null };
+      }
+      api.mask(motion.playerId, emptied);
+      api.later(LAND_MS, done);
+    });
+  });
+}
 
 function oppCellSelector(playerId: string, index: number) {
   return `[data-skyjo-opp-cell="${CSS.escape(playerId)}:${index}"]`;
@@ -1865,21 +2134,46 @@ function cardRect(selector: string): Box | null {
 
 function FlyingCard({ flight }: { flight: Flight }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(!flight.reveal);
+
+  useEffect(() => {
+    if (!flight.reveal) return;
+    const timer = window.setTimeout(() => setOpen(true), 30);
+    return () => window.clearTimeout(timer);
+  }, [flight.reveal]);
 
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
-    node.style.left = `${flight.from.left}px`;
-    node.style.top = `${flight.from.top}px`;
-    node.style.width = `${flight.from.width}px`;
-    node.style.height = `${flight.from.height}px`;
+    const place = (box: Box) => {
+      node.style.left = `${box.left}px`;
+      node.style.top = `${box.top}px`;
+      node.style.width = `${box.width}px`;
+      node.style.height = `${box.height}px`;
+    };
+    node.style.transition = "none";
+    place(flight.from);
+    if (flight.reveal) node.style.rotate = "-4deg";
+    let follow = 0;
     const frame = requestAnimationFrame(() => {
-      node.style.left = `${flight.to.left}px`;
-      node.style.top = `${flight.to.top}px`;
-      node.style.width = `${flight.to.width}px`;
-      node.style.height = `${flight.to.height}px`;
+      follow = requestAnimationFrame(() => {
+        if (flight.reveal) return;
+        node.style.transition = "";
+        place(flight.to);
+      });
     });
-    return () => cancelAnimationFrame(frame);
+    const timer = flight.reveal
+      ? window.setTimeout(() => {
+          node.style.transition = "";
+          node.style.rotate = "0deg";
+          place(flight.to);
+        }, FLIP_HOLD_MS)
+      : 0;
+    return () => {
+      cancelAnimationFrame(frame);
+      if (follow) cancelAnimationFrame(follow);
+      if (timer) window.clearTimeout(timer);
+    };
   }, [flight]);
 
   return (
@@ -1889,13 +2183,32 @@ function FlyingCard({ flight }: { flight: Flight }) {
       className="skyjo-flight pointer-events-none fixed z-30"
     >
       <CardFace
-        faceUp={flight.faceUp}
-        value={flight.faceUp ? flight.value : null}
-        settle
+        faceUp={flight.reveal ? open : flight.faceUp}
+        value={
+          flight.reveal
+            ? open
+              ? flight.value
+              : null
+            : flight.faceUp
+              ? flight.value
+              : null
+        }
+        settle={!flight.reveal}
         label="Carte en mouvement"
       />
     </div>
   );
+}
+
+function raisedCard(box: Box): Box {
+  const nudge = box.width * 0.14;
+  const towardLeft = box.left + box.width + nudge > window.innerWidth - 8;
+  return {
+    width: box.width,
+    height: box.height,
+    left: box.left + (towardLeft ? -nudge : nudge),
+    top: box.top - box.height * 0.52,
+  };
 }
 
 function Presence({ player }: { player: ViewPlayer }) {

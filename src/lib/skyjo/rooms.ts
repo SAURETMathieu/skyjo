@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 import { stepBot } from "@/lib/skyjo/bots";
+import { LAND_MS } from "@/lib/skyjo/motion";
 import { MIN_PLAYERS } from "@/lib/skyjo/cards";
 import {
   applyAction,
@@ -16,7 +17,7 @@ const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const ROOM_TTL = 1000 * 60 * 60 * 8;
 const FRESH_MS = 5000;
 const SEEN_WRITE_MS = 3000;
-const ONLINE_BOT_BEAT_MS = 450;
+const ONLINE_BOT_BEAT_MS = LAND_MS;
 const REJOIN_MS = 2 * 60 * 1000;
 const BUCKET = "skyjo-rooms";
 const TABLE = "skyjo_rooms";

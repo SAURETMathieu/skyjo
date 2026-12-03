@@ -30,6 +30,7 @@ export function LocalGame({
   const router = useRouter();
   const [room, setRoom] = useState<Room | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [calm, setCalm] = useState(true);
   const ready = useRef(false);
   const roomRef = useRef<Room | null>(null);
   roomRef.current = room;
@@ -60,11 +61,15 @@ export function LocalGame({
   useEffect(() => {
     if (!room || preview) return;
     sessionStorage.setItem(LOCAL_KEY, JSON.stringify(room));
+  }, [preview, room]);
+
+  useEffect(() => {
+    if (!room || preview || !calm) return;
     const next = stepBot(room);
     if (next === room) return;
     const timer = window.setTimeout(() => setRoom(next), BOT_BEAT_MS);
     return () => window.clearTimeout(timer);
-  }, [preview, room]);
+  }, [calm, preview, room]);
 
   const youId =
     room?.players.find((player) => !player.isBot)?.id ?? room?.hostId ?? "";
@@ -110,6 +115,7 @@ export function LocalGame({
       error={error}
       onQuit={quit}
       onRefresh={refresh}
+      onCalm={setCalm}
     />
   );
 }

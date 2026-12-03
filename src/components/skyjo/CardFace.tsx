@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 
 import { CARD_STYLE } from "@/lib/skyjo/cards";
+import { FLIP_OPEN_MS, FLIP_SHUT_MS } from "@/lib/skyjo/motion";
 
 export const CardFace = memo(function CardFace({
   value,
@@ -64,7 +65,7 @@ export const CardFace = memo(function CardFace({
 
   useEffect(() => {
     if (phase !== "shut" && phase !== "open") return;
-    const delay = phase === "shut" ? 140 : 180;
+    const delay = phase === "shut" ? FLIP_SHUT_MS : FLIP_OPEN_MS;
     const timer = window.setTimeout(() => {
       if (phase === "open") {
         setPhase("idle");
@@ -90,7 +91,7 @@ export const CardFace = memo(function CardFace({
     "relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden font-extrabold tabular-nums select-none",
     size === "sm"
       ? "rounded-md text-[10px]"
-      : "rounded-2xl text-[clamp(1.2rem,5.6vw,1.8rem)]",
+      : "rounded-2xl [container-type:inline-size]",
     empty
       ? framed
         ? "border-2 border-dashed border-white/45 bg-black/25 shadow-none"
@@ -123,7 +124,13 @@ export const CardFace = memo(function CardFace({
           {value}
         </span>
       ) : null}
-      <span className="relative">{value}</span>
+      <span
+        className={
+          size === "sm" ? "relative" : "relative text-[34cqw] leading-none"
+        }
+      >
+        {value}
+      </span>
     </>
   ) : (
     <span className="absolute inset-0 bg-[linear-gradient(160deg,#2b6eb3_0%,#16345f_48%,#0b1c36_100%)]">

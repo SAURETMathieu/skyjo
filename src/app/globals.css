@@ -188,7 +188,7 @@
 }
 
 .skyjo-flip-shut {
-  animation: skyjo-flip-shut 0.14s ease-in forwards;
+  animation: skyjo-flip-shut 0.16s ease-in forwards;
 }
 
 .skyjo-flip-hold {
@@ -196,15 +196,16 @@
 }
 
 .skyjo-flip-open {
-  animation: skyjo-flip-open 0.18s ease-out;
+  animation: skyjo-flip-open 0.26s ease-out;
 }
 
 .skyjo-flight {
   transition:
-    left 0.42s cubic-bezier(0.2, 0.75, 0.2, 1),
-    top 0.42s cubic-bezier(0.2, 0.75, 0.2, 1),
-    width 0.42s cubic-bezier(0.2, 0.75, 0.2, 1),
-    height 0.42s cubic-bezier(0.2, 0.75, 0.2, 1);
+    left 0.78s cubic-bezier(0.22, 0.7, 0.2, 1),
+    top 0.78s cubic-bezier(0.22, 0.7, 0.2, 1),
+    width 0.78s cubic-bezier(0.22, 0.7, 0.2, 1),
+    height 0.78s cubic-bezier(0.22, 0.7, 0.2, 1),
+    rotate 0.78s cubic-bezier(0.22, 0.7, 0.2, 1);
 }
 
 @keyframes skyjo-score-pop {
