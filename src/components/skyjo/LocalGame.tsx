@@ -93,7 +93,7 @@ export function LocalGame({
     return project(step.state, playerId);
   }, []);
   const refresh = useCallback(() => {
-    window.location.reload();
+    setRoom((current) => (current ? { ...current } : current));
   }, []);
   const quit = useCallback(() => {
     if (!preview) sessionStorage.removeItem(LOCAL_KEY);

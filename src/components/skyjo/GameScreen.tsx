@@ -689,6 +689,9 @@ function Board({
     cells: (ViewCell | undefined)[];
   } | null>(null);
   const seenRevision = useRef(view.revision);
+  const liveRef = useRef(view);
+  const snapRef = useRef(false);
+  liveRef.current = view;
   const queueRef = useRef<GameView[]>([]);
   const playingRef = useRef(false);
   const flightsRef = useRef<Flight[]>([]);
@@ -884,11 +887,16 @@ function Board({
     motionUntil.current = Math.max(motionUntil.current, performance.now() + ms);
     setMotionLocked(true);
     window.clearTimeout(resumeTimer.current);
+    const wait = Math.max(16, motionUntil.current - performance.now());
     resumeTimer.current = window.setTimeout(() => {
       resumeTimer.current = 0;
-      if (performance.now() >= motionUntil.current) setMotionLocked(false);
+      if (performance.now() + 20 < motionUntil.current) {
+        holdMotion(motionUntil.current - performance.now());
+        return;
+      }
+      setMotionLocked(false);
       drainRef.current();
-    }, Math.max(16, motionUntil.current - performance.now()));
+    }, wait);
   }
   holdMotionRef.current = holdMotion;
 
@@ -915,6 +923,42 @@ function Board({
     remoteTimers.current.push(
       window.setTimeout(() => drainRef.current(), BOT_GAP_MS)
     );
+  }
+
+  function applySnap(next: GameView) {
+    queueRef.current = [];
+    playingRef.current = false;
+    motionUntil.current = 0;
+    window.clearTimeout(resumeTimer.current);
+    resumeTimer.current = 0;
+    for (const id of remoteTimers.current) window.clearTimeout(id);
+    remoteTimers.current = [];
+    seenRevision.current = next.revision;
+    setFlights([]);
+    setCovered(null);
+    setSettled(null);
+    setHideHold(false);
+    setVeil(null);
+    setFrozenDiscard(null);
+    setOppMask(null);
+    setLocking(null);
+    clearDrag();
+    setPresenting(false);
+    setMotionLocked(false);
+    setQueued(0);
+    adopt(next, true);
+  }
+
+  async function refreshBoard() {
+    snapRef.current = true;
+    try {
+      await onRefresh();
+    } finally {
+      applySnap(liveRef.current);
+      window.requestAnimationFrame(() => {
+        snapRef.current = false;
+      });
+    }
   }
 
   function adopt(next: GameView, remote: boolean) {
@@ -982,6 +1026,11 @@ function Board({
   adoptRef.current = adopt;
 
   useLayoutEffect(() => {
+    if (snapRef.current) {
+      snapRef.current = false;
+      applySnap(view);
+      return;
+    }
     if (view.revision < seenRevision.current) return;
     if (view.revision === seenRevision.current) {
       if (sceneRef.current.revision === view.revision && !playingRef.current) {
@@ -1584,7 +1633,7 @@ function Board({
     <Shell
       code={table.code}
       onQuit={onQuit}
-      onRefresh={onRefresh}
+      onRefresh={refreshBoard}
       felt
       yours={table.yourTurn}
       status={table.yourTurn ? "À toi" : `Tour de ${current?.name ?? "…"}`}
@@ -2052,11 +2101,6 @@ function playRemoteMotion(
       );
       const pile = cardRect('[data-skyjo-pile="discard"] button');
       if (pile) api.fly(motion.outgoing, true, source, pile);
-      if (motion.cleared.length === 0) {
-        api.clearMask();
-        api.later(LAND_MS, done);
-        return;
-      }
       const placed = cells.slice();
       placed[motion.index] = {
         empty: false,
@@ -2064,6 +2108,10 @@ function playRemoteMotion(
         value: motion.incoming,
       };
       api.mask(motion.playerId, placed);
+      if (motion.cleared.length === 0) {
+        api.later(LAND_MS, done);
+        return;
+      }
       api.later(LAND_MS, () => {
         const destination = cardRect('[data-skyjo-pile="discard"] button');
         if (destination) {
@@ -2073,7 +2121,11 @@ function playRemoteMotion(
             api.fly(card.value, true, box, destination);
           }
         }
-        api.clearMask();
+        const emptied = placed.slice();
+        for (const card of motion.cleared) {
+          emptied[card.index] = { empty: true, faceUp: false, value: null };
+        }
+        api.mask(motion.playerId, emptied);
         api.later(LAND_MS, done);
       });
     };
@@ -2491,6 +2543,10 @@ const Opponent = memo(function Opponent({
       >
         {player.grid.map((cell, index) => {
           const shown = mask?.[index] ?? cell;
+          const revealed =
+            mask?.[index] != null &&
+            shown.faceUp &&
+            (cell.empty || !cell.faceUp || cell.value !== shown.value);
           return (
             <div
               key={`${player.id}-${index}`}
@@ -2502,6 +2558,7 @@ const Opponent = memo(function Opponent({
                 value={shown.value}
                 faceUp={shown.faceUp}
                 empty={shown.empty}
+                settle={revealed}
                 label={`${player.name} carte ${index + 1}`}
               />
             </div>
