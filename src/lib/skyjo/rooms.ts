@@ -11,6 +11,10 @@ import {
   joinRoom,
   project,
 } from "@/lib/skyjo/engine";
+import {
+  membershipPresence,
+  type MembershipRow,
+} from "@/lib/skyjo/membership";
 import type { Action, Room, RoomSnapshot } from "@/lib/skyjo/types";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -21,6 +25,7 @@ const ONLINE_BOT_BEAT_MS = LAND_MS;
 const REJOIN_MS = 2 * 60 * 1000;
 const BUCKET = "skyjo-rooms";
 const TABLE = "skyjo_rooms";
+const PLAYERS = "skyjo_room_players";
 
 type Entry = {
   room: Room;
@@ -44,6 +49,7 @@ const queues = (store.__skyjoQueues ??= new Map<string, Promise<void>>());
 
 export function createRemoteRoom(playerId: string, name: string) {
   return withLock("create", async () => {
+    await forgetExpired();
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const code = randomCode();
       const room = createRoom({ code, hostId: playerId, hostName: name });
@@ -80,6 +86,14 @@ export function readRoom(code: string, playerId: string, restore = false) {
       const stepped = advance(entry);
       const noted = notePresence(entry, playerId, restore);
       if (!(expired || stepped || noted)) return snapshot(entry, playerId);
+      if (!expired && !stepped) {
+        const touched = await touchSeen(
+          code,
+          playerId,
+          entry.seen[playerId] ?? Date.now()
+        );
+        if (touched) return snapshot(entry, playerId);
+      }
       const saved = await commit(code, entry, entry.room.revision !== before);
       if (!saved) continue;
       return snapshot(entry, playerId);
@@ -483,12 +497,20 @@ function normalizePresence(entry: Entry) {
 }
 
 async function readTable(client: SupabaseClient, code: string) {
-  const { data, error } = await client
+  const embedded = await client
     .from(TABLE)
-    .select("payload, version")
+    .select("payload, version, skyjo_room_players(player_id, seen_at, left_at)")
     .eq("code", code)
     .maybeSingle();
-  if (error) throw new Error(error.message);
+  const result = embedded.error
+    ? await client
+        .from(TABLE)
+        .select("payload, version")
+        .eq("code", code)
+        .maybeSingle()
+    : embedded;
+  if (result.error) throw new Error(result.error.message);
+  const data = result.data;
   if (!data) return null;
   const raw = data.payload as Partial<Entry>;
   if (!raw.room || typeof raw.createdAt !== "number") {
@@ -498,7 +520,7 @@ async function readTable(client: SupabaseClient, code: string) {
     await client.from(TABLE).delete().eq("code", code);
     return null;
   }
-  return normalizePresence({
+  const entry = normalizePresence({
     room: raw.room,
     createdAt: raw.createdAt,
     lastBot: raw.lastBot ?? 0,
@@ -507,6 +529,47 @@ async function readTable(client: SupabaseClient, code: string) {
     leftAt: raw.leftAt ?? {},
     version: Number(data.version) || 0,
   });
+  const presence = membershipPresence(
+    "skyjo_room_players" in data
+      ? (data.skyjo_room_players as MembershipRow[] | null)
+      : null
+  );
+  if (presence) {
+    entry.seen = presence.seen;
+    entry.left = presence.left;
+    entry.leftAt = presence.leftAt;
+  }
+  return entry;
+}
+
+async function touchSeen(code: string, playerId: string, at: number) {
+  const client = database();
+  if (!client) return true;
+  const { data, error } = await client
+    .from(PLAYERS)
+    .update({ seen_at: new Date(at).toISOString() })
+    .eq("room_code", code)
+    .eq("player_id", playerId)
+    .select("player_id");
+  if (error) {
+    if (/skyjo_room_players|schema cache|does not exist/i.test(error.message)) {
+      return false;
+    }
+    throw new Error(error.message);
+  }
+  return Boolean(data && data.length > 0);
+}
+
+async function forgetExpired() {
+  const client = database();
+  if (!client) return;
+  const { error } = await client
+    .from(TABLE)
+    .delete()
+    .lt("expires_at", new Date().toISOString());
+  if (error && !/expires_at/i.test(error.message)) {
+    throw new Error(error.message);
+  }
 }
 
 async function save(code: string, entry: Entry, fresh = false) {
