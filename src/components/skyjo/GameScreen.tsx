@@ -2972,6 +2972,7 @@ function RoundReveal({
   onDone: () => void;
 }) {
   const steps = useMemo(() => revealSteps(previous, view), [previous, view]);
+  const beats = useMemo(() => revealBeats(steps), [steps]);
   const basePlayers = useMemo(
     () => gridsAtReveal(previous, view),
     [previous, view]
@@ -2979,23 +2980,21 @@ function RoundReveal({
   const [tick, setTick] = useState(0);
   const done = useRef(onDone);
   done.current = onDone;
-  const flipped = Math.min(tick, steps.length);
-  const cleared = Math.max(0, tick - 1);
+  const { beat, flipped, cleared } = revealProgress(beats, tick);
+  const playerId =
+    beat?.kind === "flip" ? steps[beat.step]?.playerId : beat?.playerId;
   const grids = gridsAfter(basePlayers, steps, flipped, cleared);
-  const active = steps[Math.min(flipped, steps.length - 1)];
-  const player = view.players.find((entry) => entry.id === active?.playerId);
-  const before = previous.players.find(
-    (entry) => entry.id === active?.playerId
-  );
-  const grid = active ? grids.get(active.playerId) : undefined;
+  const player = view.players.find((entry) => entry.id === playerId);
+  const before = previous.players.find((entry) => entry.id === playerId);
+  const grid = playerId ? grids.get(playerId) : undefined;
   const running = grid ? visibleScore(grid) : 0;
-  const mine = steps.filter((step) => step.playerId === active?.playerId);
+  const mine = steps.filter((step) => step.playerId === playerId);
   const shown = mine.filter((step) =>
     steps.slice(0, flipped).some((doneStep) => doneStep === step)
   ).length;
 
   useEffect(() => {
-    if (tick > steps.length) {
+    if (beats.length === 0 || tick >= beats.length) {
       const pause = window.setTimeout(() => done.current(), REVEAL_HOLD_MS);
       return () => window.clearTimeout(pause);
     }
@@ -3004,7 +3003,7 @@ function RoundReveal({
       REVEAL_STEP_MS
     );
     return () => window.clearTimeout(timer);
-  }, [tick, steps.length]);
+  }, [beats.length, tick]);
 
   return (
     <Shell
@@ -3051,7 +3050,7 @@ function RoundReveal({
         {view.players.map((entry) => (
           <div
             key={entry.id}
-            className={`w-full max-w-xs ${entry.id === active?.playerId ? "" : "hidden"}`}
+            className={`w-full max-w-xs ${entry.id === playerId ? "" : "hidden"}`}
           >
             <div className="grid grid-cols-4 gap-x-3 gap-y-2.5">
               {(grids.get(entry.id) ?? entry.grid).map((cell, index) => (
@@ -3084,6 +3083,40 @@ function RoundReveal({
       </div>
     </Shell>
   );
+}
+
+type RevealBeat =
+  | { kind: "show" | "settle"; playerId: string }
+  | { kind: "flip"; step: number };
+
+function revealBeats(steps: RevealCard[]) {
+  const beats: RevealBeat[] = [];
+  let previous: string | null = null;
+  steps.forEach((step, index) => {
+    if (step.playerId !== previous) {
+      beats.push({ kind: "show", playerId: step.playerId });
+      previous = step.playerId;
+    }
+    beats.push({ kind: "flip", step: index });
+    const next = steps[index + 1];
+    if (!next || next.playerId !== step.playerId) {
+      beats.push({ kind: "settle", playerId: step.playerId });
+    }
+  });
+  return beats;
+}
+
+function revealProgress(beats: RevealBeat[], tick: number) {
+  const cursor =
+    beats.length === 0 ? 0 : Math.min(tick, beats.length - 1);
+  let flipped = 0;
+  let cleared = 0;
+  beats.forEach((beat, index) => {
+    if (beat.kind !== "flip") return;
+    if (index <= cursor) flipped += 1;
+    if (index < cursor) cleared += 1;
+  });
+  return { beat: beats[cursor], flipped, cleared };
 }
 
 function visibleScore(grid: ViewCell[]) {
