@@ -14,6 +14,7 @@ export const CardFace = memo(function CardFace({
   framed = false,
   settle = false,
   anticipate = false,
+  armed = false,
   onClick,
   label,
 }: {
@@ -27,6 +28,7 @@ export const CardFace = memo(function CardFace({
   framed?: boolean;
   settle?: boolean;
   anticipate?: boolean;
+  armed?: boolean;
   onClick?: (element: HTMLElement) => void;
   label: string;
 }) {
@@ -34,6 +36,8 @@ export const CardFace = memo(function CardFace({
   clickRef.current = onClick;
   const faceRef = useRef(faceUp);
   const anticipateRef = useRef(anticipate);
+  const pressed = useRef(false);
+  const committed = useRef(false);
   faceRef.current = faceUp;
   anticipateRef.current = anticipate;
   const reduce = useRef<boolean | null>(null);
@@ -57,8 +61,17 @@ export const CardFace = memo(function CardFace({
   } else if (phase === "hold" && faceUp) {
     setShowFace(true);
     setPhase("open");
-  } else if (phase === "hold" && !anticipate) {
-    setPhase("open");
+  } else if (phase === "open" && faceUp && !showFace) {
+    setShowFace(true);
+  } else if (
+    phase === "hold" &&
+    !faceUp &&
+    !anticipate &&
+    !pressed.current &&
+    !committed.current
+  ) {
+    setShowFace(false);
+    setPhase("idle");
   } else if (phase === "idle" && !faceUp && showFace) {
     setShowFace(false);
   }
@@ -76,11 +89,7 @@ export const CardFace = memo(function CardFace({
         setPhase("open");
         return;
       }
-      if (anticipateRef.current) {
-        setPhase("hold");
-        return;
-      }
-      setPhase("open");
+      setPhase("hold");
     }, delay);
     return () => window.clearTimeout(timer);
   }, [phase]);
@@ -145,13 +154,55 @@ export const CardFace = memo(function CardFace({
       tabIndex={interactive ? 0 : undefined}
       aria-label={label}
       onPointerDown={
-        interactive && !faceUp && !empty
-          ? () => setPhase((current) => (current === "idle" ? "shut" : current))
+        armed && !faceUp && !empty
+          ? () => {
+              pressed.current = true;
+              committed.current = false;
+              setPhase((current) => (current === "idle" ? "shut" : current));
+              const release = () => {
+                pressed.current = false;
+                window.removeEventListener("pointerup", release);
+                window.removeEventListener("pointercancel", release);
+                const abort = () => {
+                  if (
+                    faceRef.current ||
+                    anticipateRef.current ||
+                    pressed.current
+                  ) {
+                    return;
+                  }
+                  committed.current = false;
+                  setShowFace(false);
+                  setPhase((current) =>
+                    current === "shut" || current === "hold" ? "idle" : current
+                  );
+                };
+                window.setTimeout(() => {
+                  if (
+                    faceRef.current ||
+                    anticipateRef.current ||
+                    pressed.current
+                  ) {
+                    return;
+                  }
+                  if (!committed.current) {
+                    abort();
+                    return;
+                  }
+                  window.setTimeout(abort, 80);
+                }, 50);
+              };
+              window.addEventListener("pointerup", release);
+              window.addEventListener("pointercancel", release);
+            }
           : undefined
       }
       onClick={
         interactive
-          ? (event) => clickRef.current?.(event.currentTarget)
+          ? (event) => {
+              committed.current = true;
+              clickRef.current?.(event.currentTarget);
+            }
           : undefined
       }
       onKeyDown={
@@ -183,6 +234,7 @@ function sameCard(
     framed?: boolean;
     settle?: boolean;
     anticipate?: boolean;
+    armed?: boolean;
     label: string;
   },
   next: {
@@ -196,6 +248,7 @@ function sameCard(
     framed?: boolean;
     settle?: boolean;
     anticipate?: boolean;
+    armed?: boolean;
     label: string;
   }
 ) {
@@ -210,6 +263,7 @@ function sameCard(
     prev.framed === next.framed &&
     prev.settle === next.settle &&
     prev.anticipate === next.anticipate &&
+    prev.armed === next.armed &&
     prev.label === next.label
   );
 }

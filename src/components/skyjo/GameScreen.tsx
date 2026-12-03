@@ -1928,6 +1928,7 @@ function Board({
                     cell={shown}
                     index={index}
                     interactive={canSwap || canFlip}
+                    armed={canFlip}
                     highlight={drag?.moved === true && drag.overCell === index}
                     settle={settled === index}
                     turning={
@@ -2307,6 +2308,7 @@ const PlayCard = memo(function PlayCard({
   cell,
   index,
   interactive,
+  armed,
   highlight,
   settle,
   turning,
@@ -2315,6 +2317,7 @@ const PlayCard = memo(function PlayCard({
   cell: ViewCell;
   index: number;
   interactive: boolean;
+  armed: boolean;
   highlight: boolean;
   settle: boolean;
   turning: boolean;
@@ -2332,6 +2335,7 @@ const PlayCard = memo(function PlayCard({
         framed
         settle={settle}
         anticipate={turning}
+        armed={armed}
         highlight={highlight}
         interactive={interactive}
         onClick={interactive ? (element) => onPlay(index, element) : undefined}
@@ -2352,6 +2356,7 @@ function samePlayCard(
     cell: ViewCell;
     index: number;
     interactive: boolean;
+    armed: boolean;
     highlight: boolean;
     settle: boolean;
     turning: boolean;
@@ -2360,6 +2365,7 @@ function samePlayCard(
     cell: ViewCell;
     index: number;
     interactive: boolean;
+    armed: boolean;
     highlight: boolean;
     settle: boolean;
     turning: boolean;
@@ -2368,6 +2374,7 @@ function samePlayCard(
   return (
     prev.index === next.index &&
     prev.interactive === next.interactive &&
+    prev.armed === next.armed &&
     prev.highlight === next.highlight &&
     prev.settle === next.settle &&
     prev.turning === next.turning &&
