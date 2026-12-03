@@ -2,10 +2,12 @@
 
 import {
   cloneElement,
+  createContext,
   isValidElement,
   memo,
   startTransition,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -26,6 +28,7 @@ import {
   RefreshCw,
   Settings,
   Share2,
+  Smile,
   Trophy,
 } from "lucide-react";
 
@@ -41,6 +44,14 @@ import {
   opponentMotion,
   type OpponentMotion,
 } from "@/lib/skyjo/opponent-motion";
+import {
+  isReactionEmoji,
+  REACTION_EMOJI,
+  REACTION_MS,
+  REACTION_PHRASES,
+  reactionToken,
+  type LiveReaction,
+} from "@/lib/skyjo/reactions";
 import { useSkyjoSettings, type SkyjoSettings } from "@/lib/skyjo/settings";
 import type {
   Action,
@@ -57,6 +68,14 @@ import { CardFace } from "@/components/skyjo/CardFace";
 
 const BOT_GAP_MS = 420;
 
+type ShownReaction = { id: string; token: string };
+
+const ReactionsContext = createContext<{
+  bubbles: Record<string, ShownReaction>;
+  names: Record<string, string>;
+  send: (token: string) => void;
+} | null>(null);
+
 type PlayAction = (
   action: Action
 ) => GameView | null | Promise<GameView | null>;
@@ -69,6 +88,8 @@ export const GameScreen = memo(function GameScreen({
   busy = false,
   error,
   onCalm,
+  onReact,
+  reaction = null,
 }: {
   view: GameView;
   onAction: PlayAction;
@@ -77,6 +98,8 @@ export const GameScreen = memo(function GameScreen({
   busy?: boolean;
   error?: string | null;
   onCalm?: (calm: boolean) => void;
+  onReact?: (reaction: { id: string; token: string }) => void;
+  reaction?: LiveReaction | null;
 }) {
   const { settings, ready, update } = useSkyjoSettings();
   const previousRef = useRef<GameView | null>(null);
@@ -93,9 +116,69 @@ export const GameScreen = memo(function GameScreen({
     previous.round === view.round &&
     (view.uncovered ?? []).length > 0;
   if (!ending) previousRef.current = view;
+  const [bubbles, setBubbles] = useState<Record<string, ShownReaction>>({});
+  const seenReaction = useRef(new Set<string>());
+  const reactionTimers = useRef(new Map<string, number>());
+  const sentAt = useRef(0);
+  const present = useCallback((playerId: string, token: string, id: string) => {
+    if (seenReaction.current.has(id)) return;
+    seenReaction.current.add(id);
+    if (seenReaction.current.size > 40) {
+      const first = seenReaction.current.values().next().value;
+      if (first) seenReaction.current.delete(first);
+    }
+    setBubbles((current) => ({ ...current, [playerId]: { id, token } }));
+    const previousTimer = reactionTimers.current.get(playerId);
+    if (previousTimer) window.clearTimeout(previousTimer);
+    reactionTimers.current.set(
+      playerId,
+      window.setTimeout(() => {
+        setBubbles((current) => {
+          if (current[playerId]?.id !== id) return current;
+          const next = { ...current };
+          delete next[playerId];
+          return next;
+        });
+        reactionTimers.current.delete(playerId);
+      }, REACTION_MS)
+    );
+  }, []);
+  const sendReaction = useCallback(
+    (token: string) => {
+      const known = reactionToken(token);
+      if (!known) return;
+      const now = Date.now();
+      if (now - sentAt.current < 700) return;
+      sentAt.current = now;
+      const id = crypto.randomUUID();
+      present(view.youId, known, id);
+      onReact?.({ id, token: known });
+    },
+    [onReact, present, view.youId]
+  );
+  useEffect(() => {
+    if (!reaction) return;
+    present(reaction.playerId, reaction.token, reaction.id);
+  }, [present, reaction]);
+  useEffect(() => {
+    const timers = reactionTimers.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+    };
+  }, []);
+  const names = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const player of view.players) map[player.id] = player.name;
+    return map;
+  }, [view.players]);
+  const reactions = useMemo(
+    () => ({ bubbles, names, send: sendReaction }),
+    [bubbles, names, sendReaction]
+  );
 
+  let body: ReactNode;
   if (canReveal && previous) {
-    return (
+    body = (
       <RoundReveal
         previous={previous}
         view={view}
@@ -106,9 +189,8 @@ export const GameScreen = memo(function GameScreen({
         onDone={() => setRevealRound(roundKey)}
       />
     );
-  }
-  if (view.phase === "lobby") {
-    return (
+  } else if (view.phase === "lobby") {
+    body = (
       <Lobby
         view={view}
         onAction={onAction}
@@ -120,9 +202,8 @@ export const GameScreen = memo(function GameScreen({
         onSettings={update}
       />
     );
-  }
-  if (view.phase === "between" || view.phase === "over") {
-    return (
+  } else if (view.phase === "between" || view.phase === "over") {
+    body = (
       <Summary
         view={view}
         onAction={onAction}
@@ -133,20 +214,24 @@ export const GameScreen = memo(function GameScreen({
         onSettings={update}
       />
     );
+  } else {
+    body = (
+      <Board
+        view={view}
+        onAction={onAction}
+        onQuit={onQuit}
+        onRefresh={onRefresh}
+        busy={busy}
+        error={error}
+        onCalm={onCalm}
+        settings={settings}
+        settingsReady={ready}
+        onSettings={update}
+      />
+    );
   }
   return (
-    <Board
-      view={view}
-      onAction={onAction}
-      onQuit={onQuit}
-      onRefresh={onRefresh}
-      busy={busy}
-      error={error}
-      onCalm={onCalm}
-      settings={settings}
-      settingsReady={ready}
-      onSettings={update}
-    />
+    <ReactionsContext.Provider value={reactions}>{body}</ReactionsContext.Provider>
   );
 });
 
@@ -179,6 +264,33 @@ function useTurnCallout(active: boolean, duration = 1600) {
   return visible;
 }
 
+function ReactionMark({
+  playerId,
+  compact = false,
+}: {
+  playerId: string;
+  compact?: boolean;
+}) {
+  const reactions = useContext(ReactionsContext);
+  const shown = reactions?.bubbles[playerId];
+  if (!shown) return null;
+  const emoji = isReactionEmoji(shown.token);
+  if (compact && !emoji) return null;
+  return (
+    <span
+      key={shown.id}
+      aria-hidden
+      className={`skyjo-reaction pointer-events-none absolute bottom-full left-0 z-20 mb-0.5 ${
+        emoji
+          ? "text-2xl leading-none"
+          : "rounded-full bg-amber-300 px-2 py-0.5 text-xs font-extrabold whitespace-nowrap text-[#1a1405]"
+      }`}
+    >
+      {shown.token}
+    </span>
+  );
+}
+
 function Shell({
   children,
   code,
@@ -204,7 +316,9 @@ function Shell({
 }) {
   const [confirm, setConfirm] = useState(false);
   const [options, setOptions] = useState(false);
+  const [picker, setPicker] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const reactions = useContext(ReactionsContext);
   const online = Boolean(code && code !== "LOCAL");
   async function refresh() {
     if (refreshing) return;
@@ -240,6 +354,17 @@ function Shell({
           <span />
         )}
         <div className="flex items-center justify-self-end">
+          {reactions ? (
+            <button
+              type="button"
+              className="grid size-9 place-items-center rounded-full text-white/75"
+              aria-label="Réagir"
+              aria-expanded={picker}
+              onClick={() => setPicker((open) => !open)}
+            >
+              <Smile className="size-4" />
+            </button>
+          ) : null}
           <button
             type="button"
             className="grid size-9 place-items-center rounded-full text-white/75 disabled:opacity-40"
@@ -271,6 +396,67 @@ function Shell({
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {children}
       </div>
+      {reactions && Object.keys(reactions.bubbles).length > 0 ? (
+        <div
+          aria-live="polite"
+          className="pointer-events-none absolute inset-x-0 top-14 z-30 flex flex-col items-center gap-1 px-4"
+        >
+          {Object.entries(reactions.bubbles).map(([playerId, shown]) => (
+            <p
+              key={shown.id}
+              className="skyjo-reaction rounded-full bg-[#0b3a28]/95 px-3 py-1 text-sm font-extrabold shadow-lg ring-1 ring-white/15"
+            >
+              <span className="text-white/70">
+                {reactions.names[playerId] ?? "Joueur"}
+              </span>{" "}
+              {shown.token}
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {reactions && picker ? (
+        <>
+          <button
+            type="button"
+            aria-label="Fermer les réactions"
+            className="absolute inset-0 z-30"
+            onClick={() => setPicker(false)}
+          />
+          <div className="absolute top-14 left-1/2 z-40 w-[min(23.25rem,calc(100%-1rem))] -translate-x-1/2 rounded-3xl bg-[#0b3a28] p-3 shadow-2xl ring-1 ring-white/15">
+            <div className="grid grid-cols-8 gap-1">
+              {REACTION_EMOJI.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  aria-label={`Envoyer ${emoji}`}
+                  className="grid aspect-square place-items-center rounded-xl text-xl"
+                  onClick={() => {
+                    reactions.send(emoji);
+                    setPicker(false);
+                  }}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {REACTION_PHRASES.map((phrase) => (
+                <button
+                  key={phrase}
+                  type="button"
+                  className="rounded-full bg-white/10 px-2.5 py-1.5 text-xs font-bold"
+                  onClick={() => {
+                    reactions.send(phrase);
+                    setPicker(false);
+                  }}
+                >
+                  {phrase}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      ) : null}
       {callout ? (
         <div
           role="status"
@@ -511,7 +697,8 @@ function Lobby({
             key={player.id}
             className="flex items-center justify-between rounded-2xl bg-white/10 px-4 py-3"
           >
-            <span className="flex min-w-0 items-center gap-2 font-bold">
+            <span className="relative flex min-w-0 items-center gap-2 font-bold">
+              <ReactionMark playerId={player.id} />
               <Presence player={player} />
               {player.isBot ? <Bot className="size-4" /> : null}
               <span className="truncate">{player.name}</span>
@@ -1884,7 +2071,8 @@ function Board({
             }`}
           >
             <div className="mb-2 flex items-center gap-2 px-1">
-              <h2 className="flex min-w-0 flex-1 items-center gap-1.5 text-sm font-extrabold">
+              <h2 className="relative flex min-w-0 flex-1 items-center gap-1.5 text-sm font-extrabold">
+                <ReactionMark playerId={you.id} />
                 <Presence player={you} />
                 <span className="truncate">{you.name}</span>
                 <PresenceNote player={you} rejoin />
@@ -2506,10 +2694,11 @@ const Opponent = memo(function Opponent({
       }`}
     >
       <p
-        className={`flex items-center leading-none ${
+        className={`relative flex items-center leading-none ${
           duel ? "mb-2 gap-2 px-1 text-sm" : "gap-1 text-[10px]"
         }`}
       >
+        <ReactionMark playerId={player.id} compact={!duel} />
         <Presence player={player} />
         <span
           className={`min-w-0 flex-1 truncate font-extrabold ${
@@ -2809,7 +2998,8 @@ function Summary({
                     : "border-2 border-transparent bg-white/10"
                 }`}
               >
-                <p className="mb-2 flex items-center gap-2 text-sm font-extrabold">
+                <p className="relative mb-2 flex items-center gap-2 text-sm font-extrabold">
+                  <ReactionMark playerId={player.id} />
                   <span className="truncate">{player.name}</span>
                   {player.isYou ? (
                     <span className="shrink-0 rounded-full bg-amber-300 px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-[#1a1405]">
@@ -2852,7 +3042,8 @@ function Summary({
                   {initial(player.name)}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="flex min-w-0 items-center gap-1.5 font-extrabold">
+                  <p className="relative flex min-w-0 items-center gap-1.5 font-extrabold">
+                    <ReactionMark playerId={player.id} />
                     <Presence player={player} />
                     <span className="truncate">{player.name}</span>
                     {player.isYou ? (

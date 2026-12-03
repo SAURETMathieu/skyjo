@@ -1,4 +1,10 @@
-import { joinRemoteRoom, leaveRoom, play, readRoom } from "@/lib/skyjo/rooms";
+import {
+  joinRemoteRoom,
+  leaveRoom,
+  play,
+  reactToRoom,
+  readRoom,
+} from "@/lib/skyjo/rooms";
 import { isBotLevel, type Action, type BotLevel } from "@/lib/skyjo/types";
 
 export const runtime = "nodejs";
@@ -8,7 +14,8 @@ export const fetchCache = "force-no-store";
 type Body =
   | { kind: "join"; playerId?: string; name?: string }
   | { kind: "leave"; playerId?: string }
-  | { kind: "play"; playerId?: string; revision?: number; action?: Action };
+  | { kind: "play"; playerId?: string; revision?: number; action?: Action }
+  | { kind: "react"; playerId?: string; id?: string; token?: string };
 
 export async function GET(
   request: Request,
@@ -67,6 +74,20 @@ export async function POST(
         return json({ error: "Aucune partie avec ce code." }, 404);
       }
       return json({ snapshot });
+    }
+
+    if (body?.kind === "react") {
+      if (typeof body.id !== "string" || typeof body.token !== "string") {
+        return json({ error: "Réaction inconnue." }, 400);
+      }
+      const result = await reactToRoom(
+        normalize(code),
+        playerId,
+        body.id,
+        body.token
+      );
+      if ("error" in result) return json({ error: result.error }, 400);
+      return json({ ok: true });
     }
 
     if (body?.kind === "play") {

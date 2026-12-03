@@ -4,12 +4,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { getPlayerId, getSavedName, saveName } from "@/lib/skyjo/identity";
+import { parseReaction, type LiveReaction } from "@/lib/skyjo/reactions";
 import {
   fetchRoom,
   isSnapshotError,
   joinRemoteRoom,
   leaveRemoteRoom,
   sendAction,
+  sendReaction,
 } from "@/lib/skyjo/remote";
 import type { Action, GameView, RoomSnapshot } from "@/lib/skyjo/types";
 import { createClient } from "@/lib/supabase/client";
@@ -24,6 +26,7 @@ export function OnlineGame({ code }: { code: string }) {
   const [missing, setMissing] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reaction, setReaction] = useState<LiveReaction | null>(null);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const refreshRef = useRef<() => Promise<void>>(async () => {});
@@ -59,6 +62,10 @@ export function OnlineGame({ code }: { code: string }) {
               return;
             }
             void pull();
+          })
+          .on("broadcast", { event: "reaction" }, (message) => {
+            const next = parseReaction(message.payload);
+            if (next) setReaction(next);
           })
           .subscribe((status) => {
             live = status === "SUBSCRIBED";
@@ -182,6 +189,14 @@ export function OnlineGame({ code }: { code: string }) {
     [code, playerId]
   );
   const refresh = useCallback(() => refreshRef.current(), []);
+  const react = useCallback(
+    (next: { id: string; token: string }) => {
+      void sendReaction(code, playerId, next.id, next.token).catch(
+        () => undefined
+      );
+    },
+    [code, playerId]
+  );
   const quit = useCallback(() => {
     void leaveRemoteRoom(code, playerId)
       .catch(() => undefined)
@@ -301,6 +316,8 @@ export function OnlineGame({ code }: { code: string }) {
       onRefresh={refresh}
       busy={busy}
       error={error}
+      reaction={reaction}
+      onReact={react}
     />
   );
 }

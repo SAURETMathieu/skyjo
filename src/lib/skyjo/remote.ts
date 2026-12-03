@@ -64,6 +64,18 @@ export async function leaveRemoteRoom(code: string, playerId: string) {
   });
 }
 
+export async function sendReaction(
+  code: string,
+  playerId: string,
+  id: string,
+  token: string
+) {
+  await request(`/api/rooms/${code}`, {
+    method: "POST",
+    body: JSON.stringify({ kind: "react", playerId, id, token }),
+  });
+}
+
 export async function sendAction(
   code: string,
   playerId: string,

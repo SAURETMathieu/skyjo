@@ -227,6 +227,28 @@
   animation: skyjo-score-pop 0.9s ease-out forwards;
 }
 
+@keyframes skyjo-reaction {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.86);
+  }
+  14% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  78% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+}
+
+.skyjo-reaction {
+  animation: skyjo-reaction 2.8s ease-out forwards;
+}
+
 .skyjo-opponents {
   scrollbar-color: rgba(252, 211, 77, 0.85) rgba(255, 255, 255, 0.1);
   scrollbar-width: thin;

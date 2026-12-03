@@ -15,6 +15,7 @@ import {
   membershipPresence,
   type MembershipRow,
 } from "@/lib/skyjo/membership";
+import { parseReaction, reactionToken } from "@/lib/skyjo/reactions";
 import type { Action, Room, RoomSnapshot } from "@/lib/skyjo/types";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -46,6 +47,7 @@ const store = globalThis as typeof globalThis & {
 
 const memory = (store.__skyjoRooms ??= new Map<string, Entry>());
 const queues = (store.__skyjoQueues ??= new Map<string, Promise<void>>());
+const recentReact = new Map<string, number>();
 
 export function createRemoteRoom(playerId: string, name: string) {
   return withLock("create", async () => {
@@ -628,8 +630,64 @@ async function commit(code: string, entry: Entry, notify: boolean) {
   return saved;
 }
 
+export async function reactToRoom(
+  code: string,
+  playerId: string,
+  id: string,
+  token: string
+) {
+  const reaction = parseReaction({ id, playerId, token });
+  if (!reaction || reactionToken(token) !== reaction.token) {
+    return { error: "Réaction inconnue." };
+  }
+  if (!(await seatedHuman(code, playerId))) {
+    return { error: "Tu n'es pas dans cette partie." };
+  }
+  const key = `${code}:${playerId}`;
+  const now = Date.now();
+  if (now - (recentReact.get(key) ?? 0) < 700) return { ok: true as const };
+  recentReact.set(key, now);
+  publish(code, "reaction", reaction);
+  return { ok: true as const };
+}
+
+async function seatedHuman(code: string, playerId: string) {
+  const supabase = database();
+  if (!supabase) {
+    const entry = memory.get(code);
+    if (!entry || entry.left.includes(playerId)) return false;
+    const player = entry.room.players.find((item) => item.id === playerId);
+    return Boolean(player && !player.isBot);
+  }
+  const { data, error } = await supabase
+    .from(PLAYERS)
+    .select("is_bot, left_at")
+    .eq("room_code", code)
+    .eq("player_id", playerId)
+    .maybeSingle();
+  if (!error) {
+    return Boolean(data && data.is_bot !== true && data.left_at == null);
+  }
+  if (!/skyjo_room_players|schema cache|does not exist/i.test(error.message)) {
+    return false;
+  }
+  const { data: row } = await supabase
+    .from(TABLE)
+    .select("payload")
+    .eq("code", code)
+    .maybeSingle();
+  const entry = row?.payload as Entry | undefined;
+  if (!entry?.room?.players || entry.left?.includes(playerId)) return false;
+  const player = entry.room.players.find((item) => item.id === playerId);
+  return Boolean(player && !player.isBot);
+}
+
 function publishRoom(code: string, revision: number) {
-  const run = () => sendRevision(code, revision);
+  publish(code, "updated", { revision });
+}
+
+function publish(code: string, event: string, payload: object) {
+  const run = () => sendBroadcast(code, event, payload);
   try {
     after(() => {
       void run();
@@ -639,7 +697,7 @@ function publishRoom(code: string, revision: number) {
   }
 }
 
-async function sendRevision(code: string, revision: number) {
+async function sendBroadcast(code: string, event: string, payload: object) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key =
     process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
@@ -655,8 +713,8 @@ async function sendRevision(code: string, revision: number) {
       messages: [
         {
           topic: `skyjo:${code}`,
-          event: "updated",
-          payload: { revision },
+          event,
+          payload,
         },
       ],
     }),
