@@ -404,7 +404,8 @@ function scoreAfter(player: Player, index: number, value: number) {
     const slots = indexes.map((slotIndex) => grid[slotIndex]);
     if (slots.some((slot) => !slot || !slot.faceUp)) continue;
     const first = slots[0];
-    if (!first || !slots.every((slot) => slot.value === first.value)) continue;
+    if (!first || !slots.every((slot) => slot && slot.value === first.value))
+      continue;
     for (const slotIndex of indexes) removed.add(slotIndex);
   }
   let score = 0;
