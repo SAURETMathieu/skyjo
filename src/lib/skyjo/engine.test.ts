@@ -722,6 +722,46 @@ test("un bot extrême lâche une grosse colonne ratée", () => {
   assert.deepEqual(suggest(state)?.action, { type: "swap", index: 0 });
 });
 
+test("un bot extrême pioche si la défausse n'est pas petite et qu'une carte faible reste cachée", () => {
+  const grid = zeros(12);
+  grid[1] = down("low", 1);
+  grid[2] = down("high", 12);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "extreme" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 4)],
+    deck: [card("p", 8)],
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "draw" });
+});
+
+test("un bot extrême garde une petite défausse même s'il peut encore retourner", () => {
+  const grid = zeros(12);
+  grid[1] = down("low", 1);
+  grid[2] = down("high", 12);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "extreme" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 0)],
+    deck: [card("p", 8)],
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "take-discard" });
+});
+
+test("un bot extrême défausse un tirage moyen pour retourner sa carte faible", () => {
+  const grid = zeros(12);
+  grid[1] = down("low", 1);
+  grid[2] = down("high", 12);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "extreme" })],
+    phase: { kind: "hold", card: card("h", 4), fromDeck: true },
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "discard-drawn" });
+});
+
 test("un bot extrême pioche pour retourner mieux que la défausse", () => {
   const grid = zeros(12).map((slot, index) => up(`u${index}`, 2));
   grid[0] = up("high", 11);

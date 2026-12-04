@@ -218,7 +218,15 @@ function bestOffer(
       }
     }
     const dump = knownDump(player, incoming);
-    if (dump !== null) {
+    const flip = revealTarget(player);
+    const flipValue = flip === null ? null : (player.grid[flip]?.value ?? 0);
+    const drawInstead =
+      mode !== "forced" &&
+      incoming > 1 &&
+      flipValue !== null &&
+      flipValue <= 2 &&
+      hidden.length > 1;
+    if (dump !== null && !drawInstead) {
       const buried = player.grid[dump]?.value ?? incoming;
       offers.push({ index: dump, saved: buried - incoming });
     }
