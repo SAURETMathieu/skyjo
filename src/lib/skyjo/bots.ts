@@ -259,6 +259,13 @@ function bestOffer(
       ? offers.filter((offer) => {
           const slot = player.grid[offer.index];
           if (!slot?.faceUp) return true;
+          if (
+            incoming <= 1 &&
+            !keepsColumn(player, offer.index) &&
+            !guarded(player, offer.index, incoming, level)
+          ) {
+            return true;
+          }
           return (
             late &&
             failedColumn(player, offer.index, level) &&

@@ -784,6 +784,19 @@ test("un bot extrême ferme sous 5 si les autres ne sont pas loin", () => {
   assert.deepEqual(suggest(state)?.action, { type: "discard-drawn" });
 });
 
+test("un bot extrême couvre une grosse carte isolée plutôt qu'un 1 caché", () => {
+  const grid = zeros(12);
+  grid[0] = up("high", 11);
+  grid[1] = down("one", 1);
+  grid[2] = down("low", -1);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "extreme" })],
+    phase: { kind: "hold", card: card("h", 0), fromDeck: true },
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "swap", index: 0 });
+});
+
 test("un bot extrême ne ferme pas sous 5 si l'autre est négatif", () => {
   const grid = zeros(12);
   grid[0] = down("last", 2);
