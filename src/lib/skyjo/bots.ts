@@ -184,7 +184,7 @@ function bestOffer(
   if (incoming > 0) {
     const complete = completionIndex(player, incoming);
     if (complete !== null)
-      offers.push({ index: complete, saved: incoming * 2 });
+      offers.push({ index: complete, saved: incoming * 2 + 4 });
   }
   const late = endgame(room, player);
   const replacement = bestReplacement(
@@ -214,7 +214,7 @@ function bestOffer(
           scoreAfter(player, setup.index, incoming)
         )
       ) {
-        offers.push(setup);
+        offers.push({ ...setup, saved: setup.saved + 4 });
       }
     }
     const dump = knownDump(player, incoming);
@@ -250,14 +250,20 @@ function bestOffer(
       saved: stats.average - incoming,
     });
   }
-  if (
-    mode !== "voluntary" &&
-    incoming >= 6 &&
+  const speculative =
     stats.count(incoming) >= 4 &&
-    !late
-  ) {
+    !(late && incoming >= 8) &&
+    (mode === "voluntary"
+      ? incoming >= 5 && incoming <= 7
+      : incoming >= 6);
+  if (speculative) {
     const parked = pairSlot(player, incoming);
-    if (parked !== null) offers.push({ index: parked, saved: 2.5 });
+    if (
+      parked !== null &&
+      !(level === "extreme" && buriesWeak(player, parked, incoming))
+    ) {
+      offers.push({ index: parked, saved: 4 });
+    }
   }
   const last = hidden.length === 1 ? hidden[0] : undefined;
   const reveal = level === "extreme" ? revealTarget(player) : null;
@@ -265,6 +271,7 @@ function bestOffer(
   const chased =
     reveal !== null && buried !== null && incoming > buried && hidden.length > 1
       ? offers.filter((offer) => {
+          if (columnOffer(player, incoming, offer.index, level)) return true;
           const slot = player.grid[offer.index];
           if (!slot?.faceUp) return true;
           if (
@@ -291,8 +298,38 @@ function bestOffer(
             : [];
         })
       : chased;
-  kept.sort((a, b) => b.saved - a.saved || a.index - b.index);
-  return kept[0]?.index ?? null;
+  const playable =
+    mode === "voluntary" &&
+    incoming >= 5 &&
+    incoming <= 7 &&
+    hidden.length > 0
+      ? kept.filter((offer) => {
+          if (columnOffer(player, incoming, offer.index, level)) return true;
+          if (level !== "extreme") return false;
+          if (buried !== null && buried <= 2) return false;
+          return offer.saved >= 6;
+        })
+      : kept;
+  playable.sort((a, b) => b.saved - a.saved || a.index - b.index);
+  return playable[0]?.index ?? null;
+}
+
+function columnOffer(
+  player: Player,
+  incoming: number,
+  index: number,
+  level: Strength
+) {
+  if (completionIndex(player, incoming) === index) return true;
+  if (level === "extreme" && columnSetup(player, incoming)?.index === index) {
+    return true;
+  }
+  return pairSlot(player, incoming) === index;
+}
+
+function buriesWeak(player: Player, index: number, incoming: number) {
+  const slot = player.grid[index];
+  return Boolean(slot && !slot.faceUp && slot.value <= 2 && slot.value < incoming);
 }
 
 function enoughGain(

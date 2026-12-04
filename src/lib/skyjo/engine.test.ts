@@ -762,6 +762,63 @@ test("un bot extrême défausse un tirage moyen pour retourner sa carte faible",
   assert.deepEqual(suggest(state)?.action, { type: "discard-drawn" });
 });
 
+test("un bot difficile laisse un 6 de la défausse tant qu'il peut retourner", () => {
+  const grid = zeros(12, false);
+  grid[0] = up("high", 12);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "hard" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 6)],
+    deck: [card("p", 3)],
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "draw" });
+});
+
+test("un bot difficile prend un 6 qui termine une colonne", () => {
+  const grid = zeros(12, false);
+  grid[0] = up("a", 6);
+  grid[4] = up("b", 6);
+  grid[8] = down("c", 3);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "hard" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 6)],
+    deck: [card("p", 3)],
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "take-discard" });
+});
+
+test("un bot extrême prend un 6 qui finit sa colonne malgré une carte faible", () => {
+  const grid = zeros(12);
+  grid[0] = down("a", 6);
+  grid[4] = down("b", 6);
+  grid[8] = up("odd", 9);
+  grid[1] = down("low", 0);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "extreme" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 6)],
+    deck: [card("p", 3)],
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "take-discard" });
+});
+
+test("un bot normal laisse un 6 tant qu'il reste des cartes cachées", () => {
+  const grid = zeros(12, false);
+  grid[0] = up("high", 10);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "normal" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 6)],
+    deck: [card("p", 3)],
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "draw" });
+});
+
 test("un bot extrême pioche pour retourner mieux que la défausse", () => {
   const grid = zeros(12).map((slot, index) => up(`u${index}`, 2));
   grid[0] = up("high", 11);
