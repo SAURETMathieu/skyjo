@@ -671,6 +671,137 @@ test("un bot extrême finit une colonne cachée au lieu de couvrir un 12", () =>
   assert.deepEqual(suggest(state)?.action, { type: "swap", index: 8 });
 });
 
+test("un bot extrême termine quand sa dernière carte efface la colonne", () => {
+  const grid = zeros(12);
+  grid[0] = up("a", 8);
+  grid[4] = up("b", 8);
+  grid[8] = down("c", 8);
+  grid[1] = up("high", 12);
+  const foe = zeros(12).map((slot, index) => up(`f${index}`, 6));
+  const state = room({
+    players: [
+      player("bot", grid, { isBot: true, botLevel: "extreme" }),
+      player("foe", foe),
+    ],
+    phase: { kind: "hold", card: card("h", 4), fromDeck: true },
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "discard-drawn" });
+});
+
+test("un bot difficile efface la colonne avant de bloquer", () => {
+  const grid = zeros(12);
+  grid[0] = up("a", 9);
+  grid[4] = up("b", 9);
+  grid[8] = down("c", 3);
+  const foe = zeros(12, false);
+  foe[0] = up("peak", 8);
+  const state = room({
+    players: [
+      player("bot", grid, { isBot: true, botLevel: "hard" }),
+      player("foe", foe),
+    ],
+    phase: { kind: "hold", card: card("h", 9), fromDeck: true },
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "swap", index: 8 });
+});
+
+test("un bot extrême lâche une grosse colonne ratée", () => {
+  const grid = zeros(12);
+  grid[0] = up("a", 10);
+  grid[4] = up("b", 10);
+  grid[8] = up("miss", 2);
+  grid[1] = down("h1", 4);
+  grid[2] = down("h2", 4);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "extreme" })],
+    phase: { kind: "hold", card: card("h", 4), fromDeck: true },
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "swap", index: 0 });
+});
+
+test("un bot extrême pioche pour retourner mieux que la défausse", () => {
+  const grid = zeros(12).map((slot, index) => up(`u${index}`, 2));
+  grid[0] = up("high", 11);
+  grid[1] = down("good", 0);
+  grid[2] = down("other", 3);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "extreme" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 6)],
+    deck: [card("p", 7)],
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "draw" });
+});
+
+test("un bot extrême défausse un tirage pire qu'une carte cachée", () => {
+  const grid = zeros(12).map((slot, index) => up(`u${index}`, 2));
+  grid[0] = up("high", 11);
+  grid[1] = down("good", 0);
+  grid[2] = down("other", 3);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "extreme" })],
+    phase: { kind: "hold", card: card("h", 7), fromDeck: true },
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "discard-drawn" });
+});
+
+test("un bot extrême ferme à zéro même si l'autre est négatif", () => {
+  const grid = zeros(12);
+  grid[0] = down("last", 0);
+  const foe = zeros(12);
+  foe[0] = up("neg", -2);
+  const state = room({
+    players: [
+      player("bot", grid, { isBot: true, botLevel: "extreme" }),
+      player("foe", foe),
+    ],
+    phase: { kind: "hold", card: card("h", 8), fromDeck: true },
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "discard-drawn" });
+});
+
+test("un bot extrême ferme sous 5 si les autres ne sont pas loin", () => {
+  const grid = zeros(12);
+  grid[0] = down("last", 2);
+  grid[1] = up("high", 10);
+  grid[2] = up("low", -8);
+  const foe = zeros(12);
+  foe[0] = up("near", 2);
+  const state = room({
+    players: [
+      player("bot", grid, { isBot: true, botLevel: "extreme" }),
+      player("foe", foe),
+    ],
+    phase: { kind: "hold", card: card("h", 6), fromDeck: true },
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "discard-drawn" });
+});
+
+test("un bot extrême ne ferme pas sous 5 si l'autre est négatif", () => {
+  const grid = zeros(12);
+  grid[0] = down("last", 2);
+  grid[1] = up("high", 10);
+  grid[2] = up("low", -8);
+  const foe = zeros(12);
+  foe[0] = up("neg", -1);
+  const state = room({
+    players: [
+      player("bot", grid, { isBot: true, botLevel: "extreme" }),
+      player("foe", foe),
+    ],
+    phase: { kind: "hold", card: card("h", 1), fromDeck: true },
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "swap", index: 1 });
+});
+
 test("un bot extrême retourne la carte qui termine sa colonne", () => {
   const grid = zeros(12);
   grid[0] = up("seen", 9);

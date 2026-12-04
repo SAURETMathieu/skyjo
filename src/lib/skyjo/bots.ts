@@ -127,6 +127,27 @@ function placeHeld(
     level,
     fromDeck ? "keep" : "forced"
   );
+  if (fromDeck && level === "extreme") {
+    const hidden = hiddenIndexes(player);
+    const last = hidden.length === 1 ? hidden[0] : undefined;
+    if (last !== undefined) {
+      const revealed = scoreAfter(
+        player,
+        last,
+        player.grid[last]?.value ?? 0
+      );
+      const placed =
+        offer === null ? null : scoreAfter(player, offer, incoming);
+      const placeCloses =
+        offer === last &&
+        placed !== null &&
+        shouldFinish(room, player.id, placed) &&
+        placed <= revealed;
+      if (shouldFinish(room, player.id, revealed) && !placeCloses) {
+        return { playerId: player.id, action: { type: "discard-drawn" } };
+      }
+    }
+  }
   if (offer !== null) {
     return { playerId: player.id, action: { type: "swap", index: offer } };
   }
@@ -165,12 +186,14 @@ function bestOffer(
     if (complete !== null)
       offers.push({ index: complete, saved: incoming * 2 });
   }
+  const late = endgame(room, player);
   const replacement = bestReplacement(
     player,
     incoming,
     level,
     stats.average,
-    mode
+    mode,
+    late
   );
   if (replacement !== null) {
     const slot = player.grid[replacement];
@@ -181,7 +204,19 @@ function bestOffer(
   const hidden = hiddenIndexes(player);
   if (level === "extreme") {
     const setup = columnSetup(player, incoming);
-    if (setup) offers.push(setup);
+    if (setup) {
+      const closes = hidden.every((index) => index === setup.index);
+      if (
+        !closes ||
+        shouldFinish(
+          room,
+          player.id,
+          scoreAfter(player, setup.index, incoming)
+        )
+      ) {
+        offers.push(setup);
+      }
+    }
     const dump = knownDump(player, incoming);
     if (dump !== null) {
       const buried = player.grid[dump]?.value ?? incoming;
@@ -190,7 +225,7 @@ function bestOffer(
   }
   if (hidden.length === 1 && closingPays(room, player, incoming, level)) {
     const last = hidden[0] ?? 0;
-    const score = closeScore(player, last, incoming);
+    const score = scoreAfter(player, last, incoming);
     offers.push({
       index: last,
       saved: informed(level)
@@ -207,21 +242,40 @@ function bestOffer(
       saved: stats.average - incoming,
     });
   }
-  if (mode !== "voluntary" && incoming >= 6 && stats.count(incoming) >= 4) {
+  if (
+    mode !== "voluntary" &&
+    incoming >= 6 &&
+    stats.count(incoming) >= 4 &&
+    !late
+  ) {
     const parked = pairSlot(player, incoming);
     if (parked !== null) offers.push({ index: parked, saved: 2.5 });
   }
   const last = hidden.length === 1 ? hidden[0] : undefined;
+  const reveal = level === "extreme" ? revealTarget(player) : null;
+  const buried = reveal === null ? null : (player.grid[reveal]?.value ?? 0);
+  const chased =
+    reveal !== null && buried !== null && incoming > buried && hidden.length > 1
+      ? offers.filter((offer) => {
+          const slot = player.grid[offer.index];
+          if (!slot?.faceUp) return true;
+          return (
+            late &&
+            failedColumn(player, offer.index, level) &&
+            slot.value - incoming >= 4
+          );
+        })
+      : offers;
   const kept =
     informed(level) && last !== undefined
-      ? offers.flatMap((offer) => {
+      ? chased.flatMap((offer) => {
           if (offer.index !== last) return [offer];
-          const score = closeScore(player, last, incoming);
-          return sureWin(room, player.id, score)
+          const score = scoreAfter(player, last, incoming);
+          return shouldFinish(room, player.id, score)
             ? [{ index: offer.index, saved: 1000 - score }]
             : [];
         })
-      : offers;
+      : chased;
   kept.sort((a, b) => b.saved - a.saved || a.index - b.index);
   return kept[0]?.index ?? null;
 }
@@ -245,19 +299,26 @@ function bestReplacement(
   incoming: number,
   level: Strength,
   expectation: number,
-  mode: PlaceMode
+  mode: PlaceMode,
+  late: boolean
 ) {
   let bestIndex: number | null = null;
   let bestValue = Number.NEGATIVE_INFINITY;
   for (let index = 0; index < player.grid.length; index += 1) {
     const slot = player.grid[index];
+    const failed =
+      late && informed(level) && failedColumn(player, index, level);
     if (
       !slot?.faceUp ||
-      guarded(player, index, incoming, level) ||
+      guarded(player, index, incoming, level, failed) ||
       (level === "extreme" &&
+        !failed &&
         keepsColumn(player, index) &&
         slot.value - incoming < slot.value * 2) ||
-      !enoughGain(level, mode, slot.value, incoming, expectation)
+      !(
+        (failed && slot.value > incoming) ||
+        enoughGain(level, mode, slot.value, incoming, expectation)
+      )
     ) {
       continue;
     }
@@ -273,7 +334,8 @@ function guarded(
   player: Player,
   index: number,
   incoming: number,
-  level: Strength
+  level: Strength,
+  failed = false
 ) {
   const slot = player.grid[index];
   if (!slot?.faceUp) return false;
@@ -285,6 +347,7 @@ function guarded(
   );
   const hidden = slots.filter((entry) => entry && !entry.faceUp);
   if (same.length !== 2 || hidden.length !== 1) return false;
+  if (failed) return false;
   if (slot.value <= 1) return true;
   if (level === "normal" && slot.value <= 4) return true;
   return informed(level) && slot.value >= 6 && slot.value - incoming < 6;
@@ -300,7 +363,7 @@ function closingPays(
   if (level === "normal") return sumFaceUp(player) + incoming <= 8;
   const last = hiddenIndexes(player)[0];
   if (last === undefined) return false;
-  return sureWin(room, player.id, closeScore(player, last, incoming));
+  return shouldFinish(room, player.id, scoreAfter(player, last, incoming));
 }
 
 function worstFlipStillWins(room: Room, player: Player, level: Strength) {
@@ -308,31 +371,46 @@ function worstFlipStillWins(room: Room, player: Player, level: Strength) {
   if (hidden.length !== 1 || !informed(level)) return false;
   const last = hidden[0];
   if (last === undefined) return false;
-  const worst =
-    level === "extreme"
-      ? (player.grid[last]?.value ?? 0)
-      : highestValue(unseenStats(room).counts);
-  return sureWin(room, player.id, sumFaceUp(player) + worst);
+  if (level === "extreme") {
+    const value = player.grid[last]?.value ?? 0;
+    return shouldFinish(room, player.id, scoreAfter(player, last, value));
+  }
+  const worst = highestValue(unseenStats(room).counts);
+  return shouldFinish(room, player.id, sumFaceUp(player) + worst);
 }
 
-function closeScore(player: Player, index: number, incoming: number) {
-  const column = columnSlots(index % COLS);
-  const placed = column.map((slotIndex) => {
-    if (slotIndex === index) return incoming;
-    const slot = player.grid[slotIndex];
-    return slot?.faceUp ? slot.value : null;
+function shouldFinish(room: Room, selfId: string, score: number) {
+  if (score <= 0) return true;
+  if (sureWin(room, selfId, score)) return true;
+  if (score >= 5) return false;
+  let compared = false;
+  for (const player of room.players) {
+    if (player.id === selfId) continue;
+    compared = true;
+    const visible = sumFaceUp(player);
+    if (visible < 0 || visible < score - 2) return false;
+  }
+  return compared;
+}
+
+function scoreAfter(player: Player, index: number, value: number) {
+  const grid = player.grid.map((slot, slotIndex) => {
+    if (!slot || slotIndex !== index) return slot;
+    return { ...slot, value, faceUp: true };
   });
-  const clears =
-    placed.every((value) => value !== null) &&
-    placed.every((value) => value === placed[0]);
+  const removed = new Set<number>();
+  for (let column = 0; column < COLS; column += 1) {
+    const indexes = columnSlots(column);
+    const slots = indexes.map((slotIndex) => grid[slotIndex]);
+    if (slots.some((slot) => !slot || !slot.faceUp)) continue;
+    const first = slots[0];
+    if (!first || !slots.every((slot) => slot.value === first.value)) continue;
+    for (const slotIndex of indexes) removed.add(slotIndex);
+  }
   let score = 0;
-  player.grid.forEach((slot, slotIndex) => {
-    if (clears && column.includes(slotIndex)) return;
-    if (slotIndex === index) {
-      score += incoming;
-      return;
-    }
-    if (slot?.faceUp) score += slot.value;
+  grid.forEach((slot, slotIndex) => {
+    if (!slot?.faceUp || removed.has(slotIndex)) return;
+    score += slot.value;
   });
   return score;
 }
@@ -618,6 +696,49 @@ function knownDump(player: Player, incoming: number) {
     bestValue = slot.value;
   }
   return bestIndex;
+}
+
+function endgame(room: Room, player: Player) {
+  if (room.lastRound) return true;
+  if (hiddenIndexes(player).length <= 2) return true;
+  return room.players.some(
+    (other) => other.id !== player.id && hiddenIndexes(other).length <= 1
+  );
+}
+
+function failedColumn(player: Player, index: number, level: Strength) {
+  const slot = player.grid[index];
+  if (!slot?.faceUp || slot.value < 6) return false;
+  const indexes = columnSlots(index % COLS);
+  const mates = indexes.filter((slotIndex) => {
+    const other = player.grid[slotIndex];
+    return other?.faceUp && other.value === slot.value;
+  });
+  if (mates.length < 2) return false;
+  const third = indexes.find((slotIndex) => {
+    const other = player.grid[slotIndex];
+    return Boolean(other && other.value !== slot.value);
+  });
+  if (third === undefined) return false;
+  const other = player.grid[third];
+  if (!other) return false;
+  if (other.faceUp) return true;
+  return level === "extreme";
+}
+
+function revealTarget(player: Player) {
+  const banned = negativeColumn(player);
+  const hidden = hiddenIndexes(player).filter((index) => {
+    if (banned.has(index)) return false;
+    const value = player.grid[index]?.value ?? 0;
+    return !(keepsColumn(player, index) && value > 0);
+  });
+  if (hidden.length === 0) return null;
+  return hidden.reduce((best, index) => {
+    const value = player.grid[index]?.value ?? 0;
+    const bestValue = player.grid[best]?.value ?? 0;
+    return value < bestValue ? index : best;
+  });
 }
 
 function keepsColumn(player: Player, index: number) {
