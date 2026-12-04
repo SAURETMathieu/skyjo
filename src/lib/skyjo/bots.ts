@@ -253,9 +253,7 @@ function bestOffer(
   const speculative =
     stats.count(incoming) >= 4 &&
     !(late && incoming >= 8) &&
-    (mode === "voluntary"
-      ? incoming >= 5 && incoming <= 7
-      : incoming >= 6);
+    (mode === "voluntary" ? !weakCard(incoming) : incoming >= 6);
   if (speculative) {
     const parked = pairSlot(player, incoming);
     if (
@@ -299,12 +297,17 @@ function bestOffer(
         })
       : chased;
   const playable =
-    mode === "voluntary" &&
-    incoming >= 5 &&
-    incoming <= 7 &&
-    hidden.length > 0
+    mode === "voluntary" && !weakCard(incoming) && hidden.length > 0
       ? kept.filter((offer) => {
           if (columnOffer(player, incoming, offer.index, level)) return true;
+          const lastHidden = hidden.length === 1 ? hidden[0] : undefined;
+          if (
+            lastHidden !== undefined &&
+            offer.index === lastHidden &&
+            closingPays(room, player, incoming, level)
+          ) {
+            return true;
+          }
           if (level !== "extreme") return false;
           if (buried !== null && buried <= 2) return false;
           return offer.saved >= 6;
@@ -312,6 +315,10 @@ function bestOffer(
       : kept;
   playable.sort((a, b) => b.saved - a.saved || a.index - b.index);
   return playable[0]?.index ?? null;
+}
+
+function weakCard(value: number) {
+  return value <= 2;
 }
 
 function columnOffer(

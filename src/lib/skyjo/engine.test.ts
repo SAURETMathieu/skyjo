@@ -806,6 +806,56 @@ test("un bot extrême prend un 6 qui finit sa colonne malgré une carte faible",
   assert.deepEqual(suggest(state)?.action, { type: "take-discard" });
 });
 
+test("un bot difficile laisse un 4 ou un 9 tant qu'il peut retourner", () => {
+  const grid = zeros(12, false);
+  grid[0] = up("high", 12);
+  const low = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "hard" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 4)],
+    deck: [card("p", 3)],
+    current: 0,
+  });
+  const high = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "hard" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 9)],
+    deck: [card("p", 3)],
+    current: 0,
+  });
+  assert.deepEqual(suggest(low)?.action, { type: "draw" });
+  assert.deepEqual(suggest(high)?.action, { type: "draw" });
+});
+
+test("un bot difficile prend un 4 qui termine une colonne", () => {
+  const grid = zeros(12, false);
+  grid[0] = up("a", 4);
+  grid[4] = up("b", 4);
+  grid[8] = down("c", 8);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "hard" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 4)],
+    deck: [card("p", 3)],
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "take-discard" });
+});
+
+test("un bot extrême garde un 2 pour couvrir une grosse carte", () => {
+  const grid = zeros(12, false);
+  grid[0] = up("high", 12);
+  grid[1] = down("hidden", 8);
+  const state = room({
+    players: [player("bot", grid, { isBot: true, botLevel: "extreme" })],
+    phase: { kind: "choose" },
+    discard: [card("d", 2)],
+    deck: [card("p", 6)],
+    current: 0,
+  });
+  assert.deepEqual(suggest(state)?.action, { type: "take-discard" });
+});
+
 test("un bot normal laisse un 6 tant qu'il reste des cartes cachées", () => {
   const grid = zeros(12, false);
   grid[0] = up("high", 10);
