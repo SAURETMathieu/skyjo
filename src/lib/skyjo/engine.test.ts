@@ -843,7 +843,7 @@ test("un bot difficile prend un 4 qui termine une colonne", () => {
 });
 
 test("un bot extrême garde un 2 pour couvrir une grosse carte", () => {
-  const grid = zeros(12, false);
+  const grid = zeros(12);
   grid[0] = up("high", 12);
   grid[1] = down("hidden", 8);
   const state = room({
